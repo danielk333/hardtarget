@@ -2,6 +2,7 @@
 
 import datetime as dt
 import logging
+import re
 import warnings
 from collections.abc import Generator
 from dataclasses import fields
@@ -105,8 +106,7 @@ def load_analysed_data(
     paths = collect_paths(
         data_dir, start_time=start_time, end_time=end_time, relative_time=relative_time, method=method
     )
-
-    paths.sort()
+    paths = sorted(paths, key=lambda p: int(re.search(r"\d+", p.stem).group()))
 
     if chunk_size is None or chunk_size == 0:
         return collect_analysis_data(paths)
@@ -115,6 +115,7 @@ def load_analysed_data(
 
 
 def get_start_time(file: str | Path) -> float:
+    """Get start time of file"""
     file = Path(file)
     with h5py.File(file, "r") as hf:
         try:
@@ -162,10 +163,15 @@ def collect_paths(
     fl.sort()
 
     if start_time or end_time:
-        fl_epochs = [get_start_time(file) for file in fl]
+        fl_epochs = [(get_start_time(file), file) for file in fl]
+        fl_epochs.sort(key=lambda x: x[0])
 
-        epoch_unix = fl_epochs[0]
-        max_unix = fl_epochs[-1]
+        file_epoch, file_name = zip(*fl_epochs)
+        file_epoch = np.array(file_epoch)
+        file_name = np.array(file_name)
+
+        epoch_unix = file_epoch[0]
+        max_unix = file_epoch[-1]
 
         if relative_time:
             if start_time is None:
@@ -207,7 +213,9 @@ def collect_paths(
 
             unix_t1 = dt64_t1.astype("datetime64[us]").astype("float64") * 1e-6
 
-        fl = [file for file, ep in zip(fl, fl_epochs) if ep >= unix_t0 and ep <= unix_t1]
+        start_idx = np.searchsorted(file_epoch, unix_t0, side="right") - 1
+        end_idx = np.searchsorted(file_epoch, unix_t1, side="left")
+        fl = file_name[start_idx:end_idx].tolist()
 
     return fl
 
