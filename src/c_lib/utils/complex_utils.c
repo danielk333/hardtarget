@@ -34,9 +34,29 @@ void crosscorrelate(
     int max_delay,
     float complex* result
 ) {
-    assert(max_delay > min_delay);
-    for (int i = min_delay; i < max_delay; i++) {
-        crosscorrelate_single_delay(x, size_x, y, size_y, i, &result[i - min_delay]);
+    int result_idx = 0;
+    float complex x_conj[size_x];
+
+    for (int i = 0; i < size_x; i++) {
+        x_conj[i] = conjf(x[i]);
+    }
+
+    for (int delay = min_delay; delay < max_delay; delay++) {
+        float complex correlation = 0.0f;
+
+        int start_i = (delay < 0) ? -delay : 0;
+        int end_i = (size_x + delay > size_y) ? size_y - delay : size_x;
+
+        if (start_i < end_i) {
+            const float complex* px = &x_conj[start_i];
+            const float complex* py = &y[start_i + delay];
+
+            for (int i = start_i; i < end_i; i++) {
+                correlation += (*py++) * (*px++);
+            }
+        }
+
+        result[result_idx++] = correlation;
     }
 }
 

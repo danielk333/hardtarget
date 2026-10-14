@@ -14,10 +14,9 @@
 // takes a start and an end and creates an array with
 // steps size between them and stores it in outarray
 void arange(double start, double end, double step, double* outarray) {
-    int counter = 0;
-    for (double i = start; i <= end; i += step) {
-        outarray[counter] = i;
-        counter++;
+    int num_steps = (int)((end - start) / step) + 1;
+    for (int counter = 0; counter < num_steps; counter++) {
+        outarray[counter] = start + counter * step;
     }
 }
 
@@ -57,13 +56,26 @@ int xcorr_echo_search(
     memset(max_pow_ind, (int)0, (size_t)max_pow_ind_size);
 
     // Calculate the normalization coefficient with a sliding window of size tx_len
+    float window_sum = 0.0f;
+
+    for (int k = 0; k < tx_len; k++) {
+        float re = crealf(rx[k]);
+        float im = cimagf(rx[k]);
+        window_sum += re * re + im * im;
+    }
+
     for (int i = tx_len; i <= rx_len; i++) {
-        elementwise_cabs_square(rx, i - tx_len, i, abs_rx);
-        abs_rx_sum = complex_sum(abs_rx, tx_len);
-        if (cabsf(abs_rx_sum) >= FLT_EPSILON) {
-            rx_norm_coefs[i] = sqrtf(abs_rx_sum);
-        } else {
-            rx_norm_coefs[i] = 1;
+        rx_norm_coefs[i] = window_sum >= FLT_EPSILON ? sqrtf(window_sum) : 1.0f;
+
+        // Shift window one step
+        if (i < rx_len) {
+            float re_old = crealf(rx[i - tx_len]);
+            float im_old = cimagf(rx[i - tx_len]);
+            float re_new = crealf(rx[i]);
+            float im_new = cimagf(rx[i]);
+
+            window_sum -= re_old * re_old + im_old * im_old;
+            window_sum += re_new * re_new + im_new * im_new;
         }
     }
 
@@ -89,7 +101,13 @@ int xcorr_echo_search(
 
         // Find index with best match from cross correlation
         for (int j = 0; j < decoded_size; j++) {
-            output_power[j] = cpowf(cabsf(decoded[j] / (rx_norm_coefs[j] * tx_norm_coefs)), 2);
+            float denom = crealf(rx_norm_coefs[j]) * tx_norm_coefs;
+            float re = crealf(decoded[j]);
+            float im = cimagf(decoded[j]);
+
+            float power = (re * re + im * im) / (denom * denom);
+
+            output_power[j] = power;
 
             if (cabsf(output_power[j]) > cabsf(max_pow_per_doppler[i])) {
                 max_pow_per_doppler[i] = output_power[j];

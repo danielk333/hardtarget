@@ -33,20 +33,25 @@ def xcorr_c(
         Data defining power of echo and more.
     """
 
-    rx_sum = np.sum(rx, axis=0) if rx.ndim > 1 else rx
-    rx_sum = rx_sum[:: cfg_params.range_gate_step].copy()
-    tx = tx.flatten()[:: cfg_params.range_gate_step]
+    rx_flat = np.sum(rx, axis=0) if rx.ndim > 1 else rx
 
-    correlation = np.zeros([len(pro_params.doppler_frequencies), (len(rx_sum) + len(tx))], dtype=np.complex64)
-    corr_normalized = np.zeros(
-        [len(pro_params.doppler_frequencies), (len(rx_sum) + len(tx))], dtype=np.complex64
-    )
-    corr_per_doppler = np.zeros([len(pro_params.doppler_frequencies)], dtype=np.complex64)
-    max_corr_ind = np.zeros([len(pro_params.doppler_frequencies)], dtype=np.int32)
+    rx_sum = np.ascontiguousarray(rx_flat[:: cfg_params.range_gate_step], dtype=np.complex64)
+    tx_prepared = np.ascontiguousarray(tx.flatten()[:: cfg_params.range_gate_step], dtype=np.complex64)
+
+    n_doppler = len(pro_params.doppler_frequencies)
+    out_samples = len(rx_sum) + len(tx_prepared)
+
+    correlation = np.zeros([n_doppler, out_samples], dtype=np.complex64)
+    corr_normalized = np.zeros([n_doppler, out_samples], dtype=np.complex64)
+    corr_per_doppler = np.zeros([n_doppler], dtype=np.complex64)
+    max_corr_ind = np.zeros([n_doppler], dtype=np.int32)
+
+    pows_shape = np.array(correlation.shape, dtype=np.int32)
+    pows_norm_shape = np.array(corr_normalized.shape, dtype=np.int32)
 
     error_code = mfclib.xcorr_echo_search(
-        tx.flatten(),  # 1
-        len(tx),  # 2
+        tx_prepared,  # 1
+        len(tx_prepared),  # 2
         rx_sum,  # 3
         rx_sum.size,  # 4
         pro_params.doppler_frequencies,  # 5
@@ -54,9 +59,9 @@ def xcorr_c(
         cfg_params.range_gate_step,  # 7
         int(exp_def.t_samp_usec),  # 8
         correlation,  # 9
-        np.array(correlation.shape, dtype=np.int32),  # 10
+        pows_shape,  # 10
         corr_normalized,  # 11
-        np.array(corr_normalized.shape, dtype=np.int32),  # 12
+        pows_norm_shape,  # 12
         corr_per_doppler,  # 13
         corr_per_doppler.size,  # 14
         max_corr_ind,  # 15
