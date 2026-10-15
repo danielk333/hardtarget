@@ -73,14 +73,13 @@ def xcorr_c(
     best_doppler_index = np.argmax(corr_per_doppler)
     max_corr = corr_per_doppler[best_doppler_index]
     max_corr_start_ind = max_corr_ind[best_doppler_index]
-    delay = (np.arange(-len(tx), len(rx_sum)) * cfg_params.range_gate_step)[
-        max_corr_start_ind
-    ]  # TODO: max_corr_start_ind + 1 improves the result very much! WHY?
+    # TODO: max_corr_start_ind + 1 improves the result very much! WHY?
+    delay = np.arange(-len(tx_prepared), len(rx_sum))[max_corr_start_ind]
     max_pow = correlation[best_doppler_index, max_corr_start_ind]
 
     # If correlation present, calculate noise on non coherent samples
     if max_corr > cfg_params.corr_filter_limit:
-        end_samp = delay + len(tx) + 1
+        end_samp = delay + len(tx_prepared) + 1
         rx_real_filtered = np.delete(
             rx.real,
             np.arange(delay, min(end_samp, len(rx.real))),
@@ -101,7 +100,7 @@ def xcorr_c(
     return EchoSearchVars(
         max_corr=max_corr,
         max_corr_ind=max_corr_start_ind,
-        max_corr_delay=delay + 1 / cfg_params.range_gate_step,
+        max_corr_delay=delay * cfg_params.range_gate_step + 1,
         best_doppler=cfg_params.doppler_freq_min + (best_doppler_index * cfg_params.doppler_freq_step),
         tot_pow=max_pow,
         mean=np.mean(rx_samps),
