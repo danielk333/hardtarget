@@ -21,9 +21,13 @@ from radardef.types import BeamType, EiscatUHFLocation
 from spacecoords import interpolation, linalg, spherical
 
 from hardtarget import load_analysed_data, target_estimation
+from hardtarget.analyse import echo_search
 from hardtarget.constants import TargetEstimationMethod
+from hardtarget.echo_search.types import EchoSearchCfgParams, EchoSearchOutArgs, EchoSearchProParams
+from hardtarget.plotting.echo_search_plot import plot_echo_search
 from hardtarget.target_estimation.dpt.types import DPTCfgParams
 from hardtarget.target_estimation.gmf.types import GMFCfgParams
+from hardtarget.target_estimation.trajectory_fitting import fit_trajectory
 from hardtarget.target_estimation.types import MFOutArgs
 from hardtarget.types import CfgParams, ExpDef, ProParams
 from tests.precision_orbit.utils import cdse
@@ -79,6 +83,20 @@ dpt_cfg = DPTCfgParams(
     ipp_delay_parameter=1,
 )
 
+echo_search_cfg = EchoSearchCfgParams(
+    n_ipp=1,
+    ipp_offset=0,
+    samp_offset=3,
+    min_range_gate=4000,
+    max_range_gate=8000,
+    range_gate_step=1,
+    num_cohints_per_file=10,
+    node_gpus=1,
+    doppler_freq_min=4100,
+    doppler_freq_max=6600,
+    doppler_freq_step=5,
+)
+
 
 # Verify precision orbit estimation for different methods
 @pytest.mark.parametrize(
@@ -89,6 +107,7 @@ def test_verify_analysis_orbit_data(
     data_params,
     params: tuple[TargetEstimationMethod, CfgParams],
     snrdb_limit: float = 15.0,
+    include_xcorr=False,
     progress=False,
 ):
 
@@ -101,7 +120,6 @@ def test_verify_analysis_orbit_data(
     orb_dir = Path(ORBIT) if ORBIT else Path(tmp_dir.name)
     # relies on knowing filename from `cdse.download_orbit_data`
     orb_file = orb_dir / "data.eof"
-    output_dir = Path(tmp_dir.name) / "analysed"
 
     # Time object is noticed in eiscat data
     start_time = str_to_dt("2024-07-04T10:21:13.350")
@@ -142,10 +160,11 @@ def test_verify_analysis_orbit_data(
 
     # Analyse data
     comm = get_mpi()
+    target_estimation_dir = Path(tmp_dir.name) / "target_estimation"
     result = target_estimation(
-        data=MEASUREMENT,
+        data=reader,
         config=cfg,
-        output=output_dir,
+        output=target_estimation_dir,
         start_time=start_time,
         end_time=end_time,
         relative_time=False,
@@ -157,14 +176,36 @@ def test_verify_analysis_orbit_data(
     )
 
     comm.barrier()
+
+    if include_xcorr:
+        echo_search_dir = Path(tmp_dir.name) / "echo_search"
+        echo_results = echo_search(
+            data=reader,
+            config=echo_search_cfg,
+            output=echo_search_dir,
+            start_time=start_time,
+            end_time=end_time,
+            relative_time=False,
+            progress=progress,
+            implementation=IMPL,
+            comm=comm,
+            exp_def=exp_def,
+        )
+
     if comm.rank != 0:
         return
 
     assert result["dir"] is not None
 
     # Load results
-    load_ret: tuple[MFOutArgs, ExpDef, GMFCfgParams, ProParams] = load_analysed_data(output_dir)
+    load_ret: tuple[MFOutArgs, ExpDef, GMFCfgParams, ProParams] = load_analysed_data(target_estimation_dir)
     out, exp, cfg, pro = load_ret
+
+    if include_xcorr:
+        echo_ret: tuple[EchoSearchOutArgs, ExpDef, EchoSearchCfgParams, EchoSearchProParams] = (
+            load_analysed_data(echo_search_dir)
+        )
+        echo, _, _, _ = echo_ret
 
     # Get satellite position over the analysed interval
     t_analysed = np.arange(
@@ -251,6 +292,15 @@ def test_verify_analysis_orbit_data(
         ax[1, 0].plot(
             t_analysed[inds], out.v_vec[inds], marker=".", color="r", ls="none", label="Estimated vel"
         )
+        if include_xcorr:
+            ax[1, 0].plot(
+                t_analysed[inds],
+                ((echo.best_doppler / (exp.radar_frequency * 1e6)) * scipy.constants.c)[inds],
+                marker=".",
+                color="orange",
+                ls="none",
+                label=f"xcorr vel [step {echo_search_cfg.doppler_freq_step} hz]",
+            )
         ax[1, 0].set_xlabel("Time [s]")
         ax[1, 0].set_ylabel("range rate [m/s]")
         ax[1, 0].set_title("Real vs estimated velocity")
@@ -259,6 +309,19 @@ def test_verify_analysis_orbit_data(
         # velocity delta
         ax[1, 1].plot(t_analysed[inds], dv, marker=".", ls="none", label=r"$\Delta v$")
         ax[1, 1].axhline(np.mean(dv), linestyle="--", color="g", label=r"$\bar{\Delta v}$")
+        if include_xcorr:
+            dv_xcorr = (
+                v_rel[inds] - ((echo.best_doppler / (exp.radar_frequency * 1e6)) * scipy.constants.c)[inds]
+            )
+            ax[1, 1].plot(
+                t_analysed[inds],
+                dv_xcorr,
+                marker=".",
+                ls="none",
+                color="orange",
+                label=r"$\Delta v [xcorr]$",
+            )
+
         ax[1, 1].axhline(dv_limit, linestyle="--", color="r", label="limit")
         ax[1, 1].axhline(-dv_limit, linestyle="--", color="r")
 
@@ -387,6 +450,52 @@ def test_verify_analysis_orbit_data(
 
         fig.suptitle(f"{method_lib=} vs SENTINEL-2B high precision orbit data")
 
+        # fit data
+        r_sigma = (r_rel[inds] - out.r_vec[inds]) ** 2
+        v_sigma = (v_rel[inds] - out.v_vec[inds]) ** 2
+        fit = fit_trajectory(
+            t_analysed[inds],
+            out.r_vec[inds],
+            t_analysed[inds],
+            -out.v_vec[inds],
+            range_variances=r_sigma,
+            range_rate_variances=v_sigma,
+            reference_time=None,
+        )
+        fig, ax = plt.subplots(2, 2, figsize=(11, 7), sharex="col")
+        ax[0, 0].plot(t_analysed[inds], out.r_vec[inds] * 1e-3, ".", label="Observations")
+        ax[0, 0].plot(t_analysed[inds], fit.range(t_analysed[inds]) * 1e-3, label="Fit")
+        ax[0, 0].set_ylabel("Range [km]")
+        ax[0, 0].legend()
+        ax[0, 0].set_title("Range observation vs fit")
+
+        ax[0, 1].plot(t_analysed[inds], out.v_vec[inds] * 1e-3, ".", label="Observations")
+        ax[0, 1].plot(t_analysed[inds], -fit.range_rate(t_analysed[inds]) * 1e-3, label="Fit")
+        ax[0, 1].set_ylabel("Range-rate [km/s]")
+        ax[0, 1].legend()
+        ax[0, 1].set_title("Range-rate observation vs fit")
+
+        ax[1, 0].plot(t_analysed[inds], fit.range_residuals, ".")
+        ax[1, 0].plot(t_analysed[inds], r_sigma, c="r", ls="--", label="1 sigma")
+        ax[1, 0].plot(t_analysed[inds], -r_sigma, c="r", ls="--")
+        ax[1, 0].set(xlabel="Time [s]", ylabel="Range residual [m]")
+        ax[1, 0].legend()
+        ax[1, 0].set_title("Range residuals")
+
+        ax[1, 1].plot(t_analysed[inds], fit.range_rate_residuals, ".")
+        ax[1, 1].plot(t_analysed[inds], v_sigma, c="r", ls="--", label="1 sigma")
+        ax[1, 1].plot(t_analysed[inds], -v_sigma, c="r", ls="--")
+        ax[1, 1].set(xlabel="Time [s]", ylabel="Range-rate residual [m/s]")
+        ax[1, 1].legend()
+        ax[1, 1].set_title("Range-rate residuals")
+
+        fig.tight_layout()
+
+        # PLot xcorr
+        if include_xcorr:
+            fig, ax = plt.subplots(2, 2)
+            plot_echo_search(ax, exp, echo)
+            fig.suptitle("Echo search (xcorr)")
         plt.show()
 
     tmp_dir.cleanup()
@@ -440,11 +549,14 @@ if __name__ == "__main__":
     parser.add_argument("--progress", action="store_true")
     parser.add_argument("--simulated_tx", action="store_true")
     parser.add_argument("--snr_db", default=20.0, type=float)
+    parser.add_argument("--include_xcorr", action="store_true")
+
     args = parser.parse_args()
     test_verify_analysis_orbit_data(
         args.plot,
         (args.usr, args.pwd, args.radar_path, args.orbit_path, args.impl),
         (TargetEstimationMethod.fgmf, gmf_cfg.copy(tx_signal_model=args.simulated_tx)),
         args.snr_db,
+        args.include_xcorr,
         args.progress,
     )
