@@ -201,8 +201,7 @@ def plot_map(
 
     _, coh_int_num = gmf_data_dB.shape
     coh_ints = np.arange(0, coh_int_num)
-    range_gates = np.arange(min_range, max_range, cfg.range_gate_step / cfg.range_gate_sub_resolution)
-
+    range_gates = np.arange(min_range, max_range, (max_range - min_range) / len(pro.rel_rgs))
     X, Y = np.meshgrid(coh_ints, range_gates)
     h00 = axes[0].pcolormesh(X, Y, gmf_data_dB)
     axes[0].set_xlabel("Integration number")

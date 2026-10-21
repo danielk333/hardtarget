@@ -93,7 +93,8 @@ def fast_gmf_np(
             if cfg_params.refine_acceleration:
                 pwr, f_est, a_est, phi_est = dtft_solve_with_acceleration(
                     decoded_signal=pro_params.fgmf_acceleration_phasors[a_index] * echo,
-                    sample_rate=exp_def.sample_rate / cfg_params.frequency_decimation,
+                    sample_rate=exp_def.sample_rate
+                    / (cfg_params.frequency_decimation * pro_params.decimation),
                     start_freq=pro_params.fft_frequencies[v_index],
                     # TODO: i think this accel is the wrong variable and the wrong units, verify
                     start_accel=pro_params.accelerations[a_index],
@@ -112,7 +113,8 @@ def fast_gmf_np(
             elif cfg_params.refine_doppler:
                 pwr, f_est, phi_est = dtft_solve(
                     decoded_signal=pro_params.fgmf_acceleration_phasors[a_index] * echo,
-                    sample_rate=exp_def.sample_rate / cfg_params.frequency_decimation,
+                    sample_rate=exp_def.sample_rate
+                    / (cfg_params.frequency_decimation * pro_params.decimation),
                     freq_bracket=(
                         pro_params.fft_frequencies[v_index_m],
                         pro_params.fft_frequencies[v_index_p],
@@ -120,7 +122,6 @@ def fast_gmf_np(
                 )
                 v[index] = f_est
                 phi[index] = phi_est
-
     return MFVariables(
         vals=vals,
         dc=dc,

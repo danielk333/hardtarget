@@ -15,6 +15,7 @@ from typing import Any, Generic
 
 import numpy as np
 import numpy.typing as npt
+import scipy.signal as sc_signal
 from radardef.components import DataLoader
 from radardef.tools.mpi_tools import CommBar
 from radardef.types import Pointing
@@ -718,6 +719,12 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
                 tx = np.conj(tx)
 
         tx = tx[self.pro_params.tx_stencil, :]
+        if self.pro_params.decimation > 1:
+            window_length = self.pro_params.decimation
+            rx = sc_signal.lfilter(np.ones(window_length) / window_length, [1.0], rx)
+            rx = np.array(rx[::window_length])
+            tx = sc_signal.lfilter(np.ones(window_length) / window_length, [1.0], tx)
+            tx = np.array(tx[::window_length])
 
         return ExtractedSignals(
             tx=tx.astype(np.complex64), rx=rx.astype(np.complex64), ipp=ipp.astype(np.complex64)

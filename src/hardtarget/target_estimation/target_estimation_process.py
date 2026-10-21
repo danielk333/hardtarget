@@ -99,9 +99,9 @@ class TargetEstimationProcess(
         tx_start_samp = usec_to_samp(exp_def.t_tx_start_usec)
         tx_end_samp = usec_to_samp(exp_def.t_tx_end_usec)
 
-        decimated_read_length = np.ceil(pro_params.read_length / cfg_params.frequency_decimation).astype(
-            np.int64
-        )
+        decimated_read_length = np.ceil(
+            pro_params.read_length / (cfg_params.frequency_decimation * pro_params.decimation)
+        ).astype(np.int64)
 
         full_res_rgs = np.arange(
             pro_params.range_gates[0],
@@ -110,12 +110,15 @@ class TargetEstimationProcess(
             dtype=np.float64,
         )
 
-        ranges = range_gate_to_range(full_res_rgs + 1, exp_def.sample_rate).astype(np.float64)  # m
+        full_res_rgs_dec = (full_res_rgs + 1)[:: pro_params.decimation] / pro_params.decimation
+        sample_rate_dec = exp_def.sample_rate / pro_params.decimation
+        ranges = range_gate_to_range(full_res_rgs_dec, sample_rate_dec).astype(np.float64)  # m
 
         assert np.all(pro_params.range_gates >= 0), "Computed range gates not compatible with stencils"
 
         _tx_pulse_samps = tx_end_samp - tx_start_samp
 
+        # TODO Il1_rx_window_indices with decimation!
         il0_rgs, il0_rx_window_indices, il1_rx_window_indices = get_ilx_windows(
             exp_def, cfg_params, pro_params
         )
@@ -169,7 +172,7 @@ class TargetEstimationProcess(
         fft_frequencies = fft.fftshift(
             fft.fftfreq(
                 decimated_read_length,
-                d=cfg_params.frequency_decimation / exp_def.sample_rate,
+                d=(cfg_params.frequency_decimation * pro_params.decimation) / exp_def.sample_rate,
             )
         )  # Hz
 
@@ -228,7 +231,6 @@ class TargetEstimationProcess(
         Returns:
             Output data
         """
-        sample_numbers = np.arange(pro_params.read_length, dtype=np.int32)
         num_cohints = all_vars.vals.shape[0]
         coh_ints = np.arange(num_cohints)
 
@@ -259,10 +261,6 @@ class TargetEstimationProcess(
 
         return MFOutArgs(
             num_cohints_per_file=num_cohints,
-            ranges=pro_params.ranges,
-            range_rates=pro_params.range_rates,
-            accelerations=pro_params.accelerations,  # type: ignore[attr-defined]
-            sample_numbers=sample_numbers,
             vals=all_vars.vals,
             dc=all_vars.dc,
             tx_pwr=all_vars.tx_pwr,
@@ -294,7 +292,6 @@ class TargetEstimationProcess(
 
         str_dims_num_cohints_per_file = f"{output.num_cohints_per_file=}".split("=")[0].split(".")[1]
         str_t = f"{output.t=}".split("=")[0].split(".")[1]
-        str_ranges = f"{output.ranges=}".split("=")[0].split(".")[1]
         # TODO: add phase to output
         return {
             str_dims_num_cohints_per_file: DataItem(
@@ -302,52 +299,32 @@ class TargetEstimationProcess(
                 long_name="Number of cohints per file",
                 scale=True,
             ),
-            str_ranges: DataItem(
-                data=output.ranges, long_name="Matched filter ranges", units="m", scale=True
-            ),
-            f"{output.range_rates=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.range_rates,
-                long_name="Matched filter range rates",
-                units="m/s",
-                scale=True,
-            ),
-            f"{output.accelerations=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.accelerations,
-                long_name="Matched filter range accelerations",
-                units="m/s^2",
-                scale=True,
-            ),
-            f"{output.sample_numbers=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.sample_numbers,
-                long_name="Receiver sample number in radar cycle",
-                scale=True,
-            ),
             f"{output.vals=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.vals,
-                dims=[(str_dims_num_cohints_per_file, str_t), (str_ranges, "r")],
+                dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
                 long_name="Generalized Matched Filter output values",
             ),
             f"{output.dc=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.dc,
-                dims=[(str_dims_num_cohints_per_file, str_t), (str_ranges, "r")],
+                dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
                 long_name="Range dependant noise floor (0-frequency gmf output)",
             ),
             f"{output.v=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.v,
-                dims=[(str_dims_num_cohints_per_file, str_t), (str_ranges, "r")],
+                dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
                 # TODO: update the long names descriptions, we no longer allow output
                 # with no reduction
                 long_name="If range_rate is reduced, contains the best range rate for each left over axis",
             ),
             f"{output.a=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.a,
-                dims=[(str_dims_num_cohints_per_file, str_t), (str_ranges, "r")],
+                dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
                 long_name="If acceleration is reduced, contains the best acceleration "
                 "index for each left over axis",
             ),
             f"{output.phi=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.a,
-                dims=[(str_dims_num_cohints_per_file, str_t), (str_ranges, "r")],
+                dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
                 long_name="Phase",
             ),
             f"{output.tx_pwr=}".split("=")[0].split(".")[1]: DataItem(

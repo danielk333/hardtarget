@@ -99,22 +99,19 @@ class MFVariables(NamedTuple):
 class MFOutArgs(OutputBase):
     """Container for compacting the variables set by the GMF function."""
 
+    # TODO: ADD UNITS IN ATTRIBUTES AND CHANGE TO THE NEW NAMES
     num_cohints_per_file: int
-    ranges: npt.NDArray[np.float64]
-    range_rates: npt.NDArray[np.float64]
-    accelerations: npt.NDArray[np.float64]
-    sample_numbers: npt.NDArray[np.int32]
-    vals: npt.NDArray[np.float64]
-    dc: npt.NDArray[np.float64]
+    vals: npt.NDArray[np.float64]  # matched filter output values
+    dc: npt.NDArray[np.float64]  # Remove and create a snr noise estimate
     tx_pwr: npt.NDArray[np.floating]
     snr: npt.NDArray[np.floating]
-    v: npt.NDArray[np.float64]
-    a: npt.NDArray[np.float64]
+    v: npt.NDArray[np.float64]  # range_rate
+    a: npt.NDArray[np.float64]  # range_acceleration
     phi: npt.NDArray[np.float64]
     snr_vec: npt.NDArray[np.float64]
-    r_vec: npt.NDArray[np.float64]
-    v_vec: npt.NDArray[np.float64]
-    a_vec: npt.NDArray[np.float64]
-    p_vec: npt.NDArray[np.float64]
-    g_vec: npt.NDArray[np.float64]
+    r_vec: npt.NDArray[np.float64]  # range at peak
+    v_vec: npt.NDArray[np.float64]  # range_rate at peak
+    a_vec: npt.NDArray[np.float64]  # range_acceleration at peak
+    p_vec: npt.NDArray[np.float64]  # phase at peak
+    g_vec: npt.NDArray[np.float64]  # matched_filter output at peak
     pointing_vec: npt.NDArray[np.float64]

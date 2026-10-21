@@ -50,7 +50,9 @@ class CfgParams:
         num_cohints_per_file: How many coherent integration periods to include in one output file.
                               Smaller means that lower latency can be achieved.
         tx_amp_limit: The tx amplitude limit, if lower than this the analysis will ignore the cohints.
+        pre_filter_decimation: Run a boxcar filter over the received data and then decimate.
         node_gpus: Amount of gpus
+        cache: Enable cache
     """
 
     n_ipp: int = 1
@@ -62,6 +64,7 @@ class CfgParams:
     tx_signal_model: bool = False
     num_cohints_per_file: int = 100
     tx_amp_limit: float = 1.0
+    pre_filter_decimation: bool = False
     node_gpus: int = 1
     cache: bool = True
 
@@ -95,6 +98,7 @@ class ProParams:
     tx_stencil: npt.NDArray = field(default_factory=lambda: np.zeros((1,), dtype=bool))
     rel_rgs: npt.NDArray[np.int32] = field(default_factory=lambda: np.empty(2, dtype=np.int32))
     range_gates: npt.NDArray[np.int32] = field(default_factory=lambda: np.zeros((1,), dtype=np.int32))
+    decimation: int = 1
 
 
 @dataclass(frozen=True)

@@ -52,19 +52,20 @@ def fast_gmf_c(
         pro_params.rel_rgs,  # 9
         pro_params.rel_rgs.size,  # 10
         cfg_params.frequency_decimation,  # 11
-        vals,  # 12
-        dc,  # 13
-        v,  # 14
-        a,  # 15
-        phi,  # 16
-        pro_params.il1_rx_window_indices,  # 17
-        pro_params.il0_dec_rx_window_indices.astype("i4"),  # 18
-        pro_params.decimated_read_length,  # 19
-        pro_params.fft_frequencies,
-        len(pro_params.fft_frequencies),
-        exp_def.sample_rate,
-        cfg_params.refine_acceleration,
-        cfg_params.refine_doppler,
+        pro_params.decimation,  # 12
+        vals,  # 13
+        dc,  # 14
+        v,  # 15
+        a,  # 16
+        phi,  # 17
+        pro_params.il1_rx_window_indices,  # 18
+        pro_params.il0_dec_rx_window_indices.astype("i4"),  # 19
+        pro_params.decimated_read_length,  # 20
+        pro_params.fft_frequencies,  # 21
+        len(pro_params.fft_frequencies),  # 22
+        exp_def.sample_rate,  # 23
+        cfg_params.refine_acceleration,  # 24
+        cfg_params.refine_doppler,  # 25
     )
     assert error_code == 0, f"GMF C-function returned error {error_code}"
 

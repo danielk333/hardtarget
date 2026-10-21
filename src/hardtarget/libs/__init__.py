@@ -38,19 +38,20 @@ def load_c_lib() -> ctypes.CDLL:
             nptype(np.int32, 1),  # 9
             ctypes.c_int,  # 10
             ctypes.c_int,  # 11
-            nptype(np.float64, 1, w=True),  # 12
+            ctypes.c_int,  # 12
             nptype(np.float64, 1, w=True),  # 13
             nptype(np.float64, 1, w=True),  # 14
             nptype(np.float64, 1, w=True),  # 15
             nptype(np.float64, 1, w=True),  # 16
-            nptype(np.int32, 1),  # 17
+            nptype(np.float64, 1, w=True),  # 17
             nptype(np.int32, 1),  # 18
-            ctypes.c_int,  # 19
-            nptype(np.float64, 1),  # 20,
-            ctypes.c_int,  # 21
-            ctypes.c_float,  # 22
-            ctypes.c_int,  # 23
+            nptype(np.int32, 1),  # 19
+            ctypes.c_int,  # 20
+            nptype(np.float64, 1),  # 21,
+            ctypes.c_int,  # 22
+            ctypes.c_float,  # 23
             ctypes.c_int,  # 24
+            ctypes.c_int,  # 25
         ]
 
         clib.fdpt.restype = ctypes.c_int
@@ -65,20 +66,21 @@ def load_c_lib() -> ctypes.CDLL:
             nptype(np.int32, 1),  # 8
             ctypes.c_int,  # 9
             ctypes.c_int,  # 10
-            nptype(np.float64, 1, w=True),  # 11
+            ctypes.c_int,  # 11
             nptype(np.float64, 1, w=True),  # 12
             nptype(np.float64, 1, w=True),  # 13
             nptype(np.float64, 1, w=True),  # 14
             nptype(np.float64, 1, w=True),  # 15
-            nptype(np.int32, 1),  # 16
+            nptype(np.float64, 1, w=True),  # 16
             nptype(np.int32, 1),  # 17
-            ctypes.c_int,  # 18
+            nptype(np.int32, 1),  # 18
             ctypes.c_int,  # 19
-            nptype(np.float64, 1),  # 20,
-            ctypes.c_int,  # 21
-            ctypes.c_float,  # 22
-            ctypes.c_int,  # 23
+            ctypes.c_int,  # 20
+            nptype(np.float64, 1),  # 21,
+            ctypes.c_int,  # 22
+            ctypes.c_float,  # 23
             ctypes.c_int,  # 24
+            ctypes.c_int,  # 25
         ]
 
         clib.xcorr_echo_search.restype = ctypes.c_int

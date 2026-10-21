@@ -50,20 +50,21 @@ def fast_dpt_c(
         pro_params.rel_rgs,  # 8
         pro_params.rel_rgs.size,  # 9
         cfg_params.frequency_decimation,  # 10
-        vals,  # 11
-        dc,  # 12
-        v,  # 13
-        a,  # 14
-        phi,  # 15
-        pro_params.il1_rx_window_indices,  # 16
-        pro_params.il0_dec_rx_window_indices.astype("i4"),  # 17
-        pro_params.decimated_read_length,  # 18
-        pro_params.decimated_ipp_delay_parameter,  # 19
-        pro_params.fft_frequencies,  # 20
-        len(pro_params.fft_frequencies),  # 21
-        exp_def.sample_rate,  # 22
-        cfg_params.refine_acceleration,  # 23
-        cfg_params.refine_doppler,  # 24
+        pro_params.decimation,  # 11
+        vals,  # 12
+        dc,  # 13
+        v,  # 14
+        a,  # 15
+        phi,  # 16
+        pro_params.il1_rx_window_indices,  # 17
+        pro_params.il0_dec_rx_window_indices.astype("i4"),  # 18
+        pro_params.decimated_read_length,  # 19
+        pro_params.decimated_ipp_delay_parameter,  # 20
+        pro_params.fft_frequencies,  # 21
+        len(pro_params.fft_frequencies),  # 22
+        exp_def.sample_rate,  # 23
+        cfg_params.refine_acceleration,  # 24
+        cfg_params.refine_doppler,  # 25
     )
 
     if error_code != 0:

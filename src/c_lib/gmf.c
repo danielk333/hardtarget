@@ -26,19 +26,20 @@ int fgmf(
     int* rgs,                  // 9
     int n_rg,                  // 10
     int frequency_decimation,  // 11
-    double* vals,              // 12
-    double* dc,                // 13
-    double* v,                 // 14
-    double* a,                 // 15
-    double* phi,               // 16
-    int* rx_window,            // 17
-    int* dec_rx_inds,          // 18
-    int dec_signal_len,        // 19
-    double* fft_frequencies,   // 20
-    int fft_frequencies_len,   // 21
-    float sample_rate,         // 22
-    int refine_acceleration,   // 23
-    int refine_doppler         // 24
+    int decimation,            // 12
+    double* vals,              // 13
+    double* dc,                // 14
+    double* v,                 // 15
+    double* a,                 // 16
+    double* phi,               // 17
+    int* rx_window,            // 18
+    int* dec_rx_inds,          // 19
+    int dec_signal_len,        // 20
+    double* fft_frequencies,   // 21
+    int fft_frequencies_len,   // 22
+    float sample_rate,         // 23
+    int refine_acceleration,   // 24
+    int refine_doppler         // 25
 ) {
     fftwf_complex* echo;
     fftwf_complex* dec_signal;
@@ -125,7 +126,7 @@ int fgmf(
                 v[ind] = dtft_solve(
                     dec_opt_signal,
                     echo_len,
-                    sample_rate / frequency_decimation,
+                    sample_rate / (frequency_decimation * decimation),
                     fft_frequencies[v_ind_m],
                     fft_frequencies[v_ind_p],
                     &pwr,

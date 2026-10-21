@@ -195,7 +195,14 @@ def compute_process_params(
         cfg_params.range_gate_step,
         dtype=np.int32,
     )
-    rel_rgs = (range_gates - cfg_params.min_range_gate).astype(np.int32)
+
+    # TODO: Make this more configurable
+    if cfg_params.pre_filter_decimation:
+        decimation = exp_def.baud_length_usec // (exp_def.t_samp_usec * 2)
+    else:
+        decimation = 1
+
+    rel_rgs = (range_gates - cfg_params.min_range_gate)[::decimation] // decimation
 
     # --- Signal stencils ----
     for k in range(cfg_params.n_ipp):
@@ -217,6 +224,7 @@ def compute_process_params(
         rel_rgs=rel_rgs,
         rx_stencil=rx_stencil,
         tx_stencil=tx_stencil,
+        decimation=decimation,
     )
 
 
@@ -250,4 +258,8 @@ def get_ilx_windows(
     il1_rx_window_indices = np.concatenate(_il1_rx_window_blocks, dtype=np.int32)
     il0_rx_window_indices = _il0_rx_stencil_indices[il1_rx_window_indices].astype(np.int32)
 
+    # Compensate for eventual decimation
+    il0_rgs = il0_rgs[:: pro_params.decimation] // pro_params.decimation
+    il1_rx_window_indices = il1_rx_window_indices[:: pro_params.decimation] // pro_params.decimation
+    il0_rx_window_indices = il0_rx_window_indices[:: pro_params.decimation] // pro_params.decimation
     return il0_rgs, il0_rx_window_indices, il1_rx_window_indices

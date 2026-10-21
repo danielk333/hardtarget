@@ -78,7 +78,8 @@ def fast_dpt_np(
             if cfg_params.refine_acceleration:
                 _, f_est, a_est, phi_est = dtft_solve_with_acceleration(
                     decoded_signal=pro_params.acceleration_phasors[dspec_peak] * echo,
-                    sample_rate=exp_def.sample_rate / cfg_params.frequency_decimation,
+                    sample_rate=exp_def.sample_rate
+                    / (cfg_params.frequency_decimation * pro_params.decimation),
                     start_freq=pro_params.fft_frequencies[spec_peak],
                     # TODO: i think this accel is the wrong variable and the wrong units, verify
                     start_accel=pro_params.accelerations[dspec_peak],
@@ -97,7 +98,8 @@ def fast_dpt_np(
             elif cfg_params.refine_doppler:
                 _, f_est, phi_est = dtft_solve(
                     decoded_signal=pro_params.acceleration_phasors[dspec_peak] * echo,
-                    sample_rate=exp_def.sample_rate / cfg_params.frequency_decimation,
+                    sample_rate=exp_def.sample_rate
+                    / (cfg_params.frequency_decimation * pro_params.decimation),
                     freq_bracket=(
                         pro_params.fft_frequencies[v_index_m],
                         pro_params.fft_frequencies[v_index_p],
