@@ -292,7 +292,6 @@ class TargetEstimationProcess(
 
         str_dims_num_cohints_per_file = f"{output.num_cohints_per_file=}".split("=")[0].split(".")[1]
         str_t = f"{output.t=}".split("=")[0].split(".")[1]
-        # TODO: add phase to output
         return {
             str_dims_num_cohints_per_file: DataItem(
                 data=output.num_cohints_per_file,
@@ -315,17 +314,20 @@ class TargetEstimationProcess(
                 # TODO: update the long names descriptions, we no longer allow output
                 # with no reduction
                 long_name="If range_rate is reduced, contains the best range rate for each left over axis",
+                units="m/s",
             ),
             f"{output.a=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.a,
                 dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
                 long_name="If acceleration is reduced, contains the best acceleration "
                 "index for each left over axis",
+                units="m/s²",
             ),
             f"{output.phi=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.a,
                 dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
                 long_name="Phase",
+                units="rad",
             ),
             f"{output.tx_pwr=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.tx_pwr,
@@ -346,36 +348,47 @@ class TargetEstimationProcess(
                 data=output.r_vec,
                 dims=[(str_dims_num_cohints_per_file, "1")],
                 long_name="Range at peak GMF",
+                units="m",
             ),
             f"{output.v_vec=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.v_vec,
                 dims=[(str_dims_num_cohints_per_file, "1")],
                 long_name="Range rate at peak GMF",
+                units="m/s",
             ),
             f"{output.a_vec=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.a_vec,
                 dims=[(str_dims_num_cohints_per_file, "1")],
                 long_name="Acceleration at peak GMF",
+                units="m/s²",
             ),
             f"{output.g_vec=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.g_vec, dims=[(str_dims_num_cohints_per_file, "1")], long_name="Peak GMF"
+                data=output.g_vec,
+                dims=[(str_dims_num_cohints_per_file, "1")],
+                long_name="Peak GMF",
             ),
             f"{output.p_vec=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.p_vec, dims=[(str_dims_num_cohints_per_file, "1")], long_name="Phase at peak GMF"
+                data=output.p_vec,
+                dims=[(str_dims_num_cohints_per_file, "1")],
+                long_name="Phase at peak GMF",
+                units="rad",
             ),
             f"{output.pointing_vec=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.pointing_vec,
                 dims=[(str_dims_num_cohints_per_file, "2")],
                 long_name="Radar pointing data (azimuth, elevation)",
+                units="[azimuth, elevation]",
             ),
             f"{output.epoch_us=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.epoch_us,
                 long_name="Epoch of the first data sample of the measurement",
                 scale=True,
+                units="us",
             ),
             str_t: DataItem(
                 data=output.t,
                 long_name="time vector relative to epoch_us",
                 scale=True,
+                units="s",
             ),
         }
