@@ -1,4 +1,3 @@
-
 import numpy as np
 import numpy.typing as npt
 
@@ -26,9 +25,9 @@ def plot_optimization_peaks(
     nf_vec = nf_vec.reshape((1, nf_vec.size))
     nf_range = np.nanmedian(nf_vec, axis=0)
 
-    range_gates = to_relative_range_gate(out_data.r_vec_opt, cfg, exp)
+    range_gates = to_relative_range_gate(out_data.ranges_opt, cfg, exp)
 
-    snr = noise.snr(out_data.peak_vals, nf_range, range_gates=range_gates)
+    snr = noise.snr(out_data.mf_opt_response, nf_range, range_gates=range_gates)
 
     snrdb = 10 * np.log10(snr)
     if snr_dB_limit:
@@ -37,9 +36,9 @@ def plot_optimization_peaks(
         inds = np.zeros(out_data.t.shape, dtype=np.bool)
     not_inds = np.logical_not(inds)
 
-    r0 = _convert(out_data.r_vec_opt, monostatic=monostatic)
-    v0 = _convert(out_data.v_vec_opt, monostatic=monostatic)
-    a0 = _convert(out_data.a_vec_opt, monostatic=monostatic, km=False)
+    r0 = _convert(out_data.ranges_opt, monostatic=monostatic)
+    v0 = _convert(out_data.range_rates_opt, monostatic=monostatic)
+    a0 = _convert(out_data.range_accelerations_opt, monostatic=monostatic, km=False)
 
     _inds0_sty = dict(marker="x", alpha=0.5, ls="none", color="r")
     _not0_inds_sty = dict(marker="x", alpha=0.5, ls="none", color="b")

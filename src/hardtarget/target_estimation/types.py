@@ -22,6 +22,7 @@ class TargetEstimationCfgParams(CfgParams):
     Args:
         range_gate_sub_resolution: For increased accuracy subresolution can be used, increases resolution by
                 generating sub samples between then available samples. This will increase computational time.
+                Assumed pre_filter_decimation is not enabled.
         frequency_decimation: How many samples to step in range in the first stage of the course search.
         clutter_length: How many samples to remove due to ground clutter
         min_acceleration: Minimum acceleration to search for (m/s^2)
@@ -87,11 +88,11 @@ class ExtendedTargetEstimationProParams(TargetEstimationProParams):
 class MFVariables(NamedTuple):
     """Container for compacting the variables set by the GMF Grid function."""
 
-    vals: npt.NDArray[np.float64]  # match function values reduced over the requested axis
+    mf_responses: npt.NDArray[np.float64]
     dc: npt.NDArray[np.float64]  # 0-frequency gmf output as a function of range
-    v: npt.NDArray[np.float64]  # best fitting range-rate
-    a: npt.NDArray[np.float64]  # best fitting range-rate change
-    phi: npt.NDArray[np.float64]  # best fitting phase
+    doppler_frequencies: npt.NDArray[np.float64]
+    range_accelerations: npt.NDArray[np.float64]
+    phases: npt.NDArray[np.float64]  # best fitting phase
     tx_pwr: npt.NDArray[np.floating]  # tx power
 
 
@@ -99,19 +100,21 @@ class MFVariables(NamedTuple):
 class MFOutArgs(OutputBase):
     """Container for compacting the variables set by the GMF function."""
 
-    # TODO: ADD UNITS IN ATTRIBUTES AND CHANGE TO THE NEW NAMES
-    num_cohints_per_file: int
-    vals: npt.NDArray[np.float64]  # matched filter output values
-    dc: npt.NDArray[np.float64]  # Remove and create a snr noise estimate
+    n_cohints: int
+    # Search grid
+    mf_response_grid: npt.NDArray[np.float64]
+    noise_estimate_grid: npt.NDArray[np.float64]
+    snr_grid: npt.NDArray[np.float64]
+    range_rate_grid: npt.NDArray[np.float64]
+    range_acceleration_grid: npt.NDArray[np.float64]
+    phase_grid: npt.NDArray[np.float64]
+    # Other
     tx_pwr: npt.NDArray[np.floating]
-    snr: npt.NDArray[np.floating]
-    v: npt.NDArray[np.float64]  # range_rate
-    a: npt.NDArray[np.float64]  # range_acceleration
-    phi: npt.NDArray[np.float64]
-    snr_vec: npt.NDArray[np.float64]
-    r_vec: npt.NDArray[np.float64]  # range at peak
-    v_vec: npt.NDArray[np.float64]  # range_rate at peak
-    a_vec: npt.NDArray[np.float64]  # range_acceleration at peak
-    p_vec: npt.NDArray[np.float64]  # phase at peak
-    g_vec: npt.NDArray[np.float64]  # matched_filter output at peak
-    pointing_vec: npt.NDArray[np.float64]
+    pointing: npt.NDArray[np.float64]
+    # Peak values
+    snr: npt.NDArray[np.float64]
+    ranges: npt.NDArray[np.float64]
+    range_rates: npt.NDArray[np.float64]
+    range_accelerations: npt.NDArray[np.float64]
+    phases: npt.NDArray[np.float64]
+    mf_response: npt.NDArray[np.float64]

@@ -52,7 +52,7 @@ def fast_gmf_cuda(
     """
 
     size = (len(pro_params.ranges),)
-    dc, vals, v_ind, a_ind, phi = default_mf_vars_items(size)
+    dc, mf_responses, doppler_frequencies, range_accelerations, phases = default_mf_vars_items(size)
 
     error_code = gmfcudalib.gmf(
         tx,  # 1
@@ -64,18 +64,25 @@ def fast_gmf_cuda(
         pro_params.rel_rgs,  # 7
         pro_params.rel_rgs.size,  # 8
         cfg_params.frequency_decimation,  # 9
-        vals,  # 10
+        mf_responses,  # 10
         dc,  # 11
-        v_ind,  # 12
-        a_ind,  # 13
+        doppler_frequencies,  # 12
+        range_accelerations,  # 13
         pro_params.il1_rx_window_indices,  # 14
         pro_params.il0_dec_rx_window_indices.astype("i4"),  # 15
         pro_params.decimated_read_length,  # 16
         gpu_id,  # 17
     )
-    a_ind[:] = pro_params.inds_accelerations[a_ind]
+    range_accelerations[:] = pro_params.inds_accelerations[range_accelerations]
 
     if error_code != 0:
         raise RuntimeError(f"GMF CUDA-function returned error {error_code}")
 
-    return MFVariables(vals=vals, dc=dc, v=v_ind, a=a_ind, phi=phi, tx_pwr=tx_pwr)
+    return MFVariables(
+        mf_responses=mf_responses,
+        dc=dc,
+        doppler_frequencies=doppler_frequencies,
+        range_accelerations=range_accelerations,
+        phases=phases,
+        tx_pwr=tx_pwr,
+    )

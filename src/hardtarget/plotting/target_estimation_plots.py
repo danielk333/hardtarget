@@ -41,13 +41,13 @@ def plot_peaks(
         Updated axes
     """
 
-    r_inds = np.argmax(out_data.snr, axis=1)
-    coh_inds = np.arange(out_data.vals.shape[0])
+    r_inds = np.argmax(out_data.snr_grid, axis=1)
+    coh_inds = np.arange(out_data.mf_response_grid.shape[0])
 
     min_acc = cfg.min_acceleration
     max_acc = cfg.max_acceleration
 
-    snr = out_data.snr
+    snr = out_data.snr_grid
     snr = snr[coh_inds, r_inds]
     snrdb = 10 * np.log10(snr)
 
@@ -61,9 +61,9 @@ def plot_peaks(
     _not_inds_sty = dict(marker=".", ls="none", color="b")
 
     t = out_data.t
-    r = _convert(out_data.r_vec, monostatic=monostatic)
-    v = _convert(out_data.v_vec, monostatic=monostatic)
-    a = _convert(out_data.a_vec, monostatic=monostatic, km=False)
+    r = _convert(out_data.ranges, monostatic=monostatic)
+    v = _convert(out_data.range_rates, monostatic=monostatic)
+    a = _convert(out_data.range_accelerations, monostatic=monostatic, km=False)
 
     axes[0, 0].plot(t[inds], r[inds], **_inds_sty)
     axes[0, 0].plot(t[not_inds], r[not_inds], **_not_inds_sty)
@@ -116,13 +116,13 @@ def plot_detections(
         Updated axes and handles of the axis
     """
 
-    r_inds = np.argmax(out_data.snr, axis=1)
-    coh_inds = np.arange(out_data.vals.shape[0])
+    r_inds = np.argmax(out_data.snr_grid, axis=1)
+    coh_inds = np.arange(out_data.mf_response_grid.shape[0])
 
     min_acc = cfg.min_acceleration
     max_acc = cfg.max_acceleration
 
-    nf_vec = np.nanmedian(out_data.dc, axis=0)
+    nf_vec = np.nanmedian(out_data.noise_estimate_grid, axis=0)
     nf_vec = nf_vec.reshape((1, nf_vec.size))
 
     snr = out_data.snr
@@ -133,17 +133,19 @@ def plot_detections(
 
     _style = dict(ls="none", marker=".")
 
-    h00 = axes[0, 0].plot(out_data.t[inds], _convert(out_data.r_vec[inds], monostatic=monostatic), **_style)
+    h00 = axes[0, 0].plot(out_data.t[inds], _convert(out_data.ranges[inds], monostatic=monostatic), **_style)
     axes[0, 0].set_xlabel("Time [s]")
     axes[0, 0].set_ylabel("range [km]")
 
-    h01 = axes[0, 1].plot(out_data.t[inds], _convert(out_data.v_vec[inds], monostatic=monostatic), **_style)
+    h01 = axes[0, 1].plot(
+        out_data.t[inds], _convert(out_data.range_rates[inds], monostatic=monostatic), **_style
+    )
     axes[0, 1].set_xlabel("Time [s]")
     axes[0, 1].set_ylabel("range rate [km/s]")
 
     h10 = axes[1, 0].plot(
         out_data.t[inds],
-        _convert(out_data.a_vec[inds], km=False, monostatic=monostatic),
+        _convert(out_data.range_accelerations[inds], km=False, monostatic=monostatic),
         **_style,
     )
     axes[1, 0].set_xlabel("Time [s]")
@@ -155,9 +157,9 @@ def plot_detections(
     axes[1, 1].set_xlabel("Time [s]")
     axes[1, 1].set_ylabel("SNR [dB]")
 
-    range_data = _convert(out_data.r_vec)
-    range_rate_data = _convert(out_data.v_vec)
-    acceleration_data = _convert(out_data.a_vec, km=False)
+    range_data = _convert(out_data.ranges)
+    range_rate_data = _convert(out_data.range_rates)
+    acceleration_data = _convert(out_data.range_accelerations, km=False)
 
     h11 = axes[0, 2].plot(range_data, range_rate_data, **_style)
     axes[0, 2].set_xlabel("range [km]")
@@ -197,11 +199,11 @@ def plot_map(
     # GMF
     min_range = cfg.min_range_gate
     max_range = cfg.max_range_gate
-    gmf_data_dB = 10 * np.log10(np.abs(out_data.vals.T))
+    gmf_data_dB = 10 * np.log10(np.abs(out_data.mf_response_grid.T))
 
     _, coh_int_num = gmf_data_dB.shape
     coh_ints = np.arange(0, coh_int_num)
-    range_gates = np.arange(min_range, max_range, (max_range - min_range) / len(pro.rel_rgs))
+    range_gates = np.arange(min_range, max_range, (max_range - min_range) / len(pro.ranges))
     X, Y = np.meshgrid(coh_ints, range_gates)
     h00 = axes[0].pcolormesh(X, Y, gmf_data_dB)
     axes[0].set_xlabel("Integration number")
@@ -209,14 +211,14 @@ def plot_map(
     axes[0].set_title("GMF decoded power [dB]")
 
     # Noise data
-    nf_data_dB = 10 * np.log10(out_data.dc.T)
+    nf_data_dB = 10 * np.log10(out_data.noise_estimate_grid.T)
     h01 = axes[1].pcolormesh(X, Y, nf_data_dB)
     axes[1].set_xlabel("Integration number")
     axes[1].set_ylabel("Range gates")
     axes[1].set_title("Estimated noise power [dB]")
 
     # Noise floor
-    nf_vec = np.nanmedian(out_data.dc, axis=0)
+    nf_vec = np.nanmedian(out_data.noise_estimate_grid, axis=0)
     nf_vec = nf_vec.reshape((1, nf_vec.size))
     nf_range = np.nanmedian(nf_vec, axis=0)
 

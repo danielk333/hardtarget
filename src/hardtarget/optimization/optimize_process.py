@@ -93,10 +93,12 @@ class OptimizeProcess(
         with h5py.File(self.sorted_mf_files[file_id], "r") as hf:
             # TODO: Should r/v/a_vec from all files be read at start and loaded to RAM to access it faster?
             opt_start = OptStart(
-                r_vec=hf["OutArgs"][f"{MFOutArgs.r_vec=}".split("=")[0].split(".")[1]][cohind],  # type: ignore[misc]
-                v_vec=hf["OutArgs"][f"{MFOutArgs.v_vec=}".split("=")[0].split(".")[1]][cohind],  # type: ignore[misc]
-                a_vec=hf["OutArgs"][f"{MFOutArgs.a_vec=}".split("=")[0].split(".")[1]][cohind],  # type: ignore[misc]
-                dc=hf["OutArgs"][f"{MFOutArgs.dc=}".split("=")[0].split(".")[1]][cohind],  # type: ignore[misc]
+                ranges=hf["OutArgs"][f"{MFOutArgs.ranges=}".split("=")[0].split(".")[1]][cohind],  # type: ignore[misc]
+                range_rates=hf["OutArgs"][f"{MFOutArgs.range_rates=}".split("=")[0].split(".")[1]][cohind],  # type: ignore[misc]
+                range_accelerations=hf["OutArgs"][
+                    f"{MFOutArgs.range_accelerations=}".split("=")[0].split(".")[1]  # type: ignore[misc]
+                ][cohind],
+                dc=hf["OutArgs"][f"{MFOutArgs.noise_estimate_grid=}".split("=")[0].split(".")[1]][cohind],  # type: ignore[misc]
                 t=hf["OutArgs"][f"{MFOutArgs.t=}".split("=")[0].split(".")[1]][cohind],
             )
 
@@ -144,30 +146,30 @@ class OptimizeProcess(
         opt_start = self.load_analysed_cohint(start_sample)
 
         gmf_vars = MFOptimizeVariables(
-            r_vec_opt=np.array([opt_start.r_vec], dtype=np.float64),
-            v_vec_opt=np.array([opt_start.r_vec], dtype=np.float64),
-            a_vec_opt=np.array([opt_start.r_vec], dtype=np.float64),
-            peak_vals=np.zeros((1,), dtype=np.float64),
+            ranges_opt=np.array([opt_start.ranges], dtype=np.float64),
+            range_rates_opt=np.array([opt_start.range_rates], dtype=np.float64),
+            range_accelerations_opt=np.array([opt_start.range_accelerations], dtype=np.float64),
+            mf_opt_response=np.zeros((1,), dtype=np.float64),
             dc=np.array([opt_start.dc]),
-            t=np.array([opt_start.r_vec]),
+            t=np.array([opt_start.t]),
         )
 
         if tx_amp > self.cfg_params.tx_amp_limit:
-            r_vec_opt, v_vec_opt, a_vec_opt, peak_vals = self.lib(
+            ranges_opt, range_rates_opt, range_accelerations_opt, mf_opt_response = self.lib(
                 tx[:, 0],  # TODO: How to handle sub resolution
                 ipp,
                 self.exp_def,
                 self.cfg_params,
                 self.pro_params,
-                opt_start.r_vec,
-                opt_start.v_vec,
-                opt_start.a_vec,
+                opt_start.ranges,
+                opt_start.range_rates,
+                opt_start.range_accelerations,
             )
             return MFOptimizeVariables(
-                r_vec_opt=np.asarray(r_vec_opt),
-                v_vec_opt=np.asarray(v_vec_opt),
-                a_vec_opt=np.asarray(a_vec_opt),
-                peak_vals=np.asarray(peak_vals),
+                ranges_opt=np.asarray(ranges_opt),
+                range_rates_opt=np.asarray(range_rates_opt),
+                range_accelerations_opt=np.asarray(range_accelerations_opt),
+                mf_opt_response=np.asarray(mf_opt_response),
                 dc=np.asarray(opt_start.dc),
                 t=np.asarray(opt_start.t),
             )
@@ -178,10 +180,10 @@ class OptimizeProcess(
         """Stack the results from the analysis"""
 
         return MFOptimizeVariables(
-            r_vec_opt=np.stack([x.r_vec_opt for x in vars_list], axis=0),
-            v_vec_opt=np.stack([x.v_vec_opt for x in vars_list], axis=0),
-            a_vec_opt=np.stack([x.a_vec_opt for x in vars_list], axis=0),
-            peak_vals=np.stack([x.peak_vals for x in vars_list], axis=0),
+            ranges_opt=np.stack([x.ranges_opt for x in vars_list], axis=0),
+            range_rates_opt=np.stack([x.range_rates_opt for x in vars_list], axis=0),
+            range_accelerations_opt=np.stack([x.range_accelerations_opt for x in vars_list], axis=0),
+            mf_opt_response=np.stack([x.mf_opt_response for x in vars_list], axis=0),
             dc=np.stack([x.dc for x in vars_list], axis=0),
             t=np.stack([x.t for x in vars_list], axis=0),
         )
@@ -208,10 +210,10 @@ class OptimizeProcess(
         """
 
         return MFOptimizeOutArgs(
-            r_vec_opt=all_vars.r_vec_opt,
-            v_vec_opt=all_vars.v_vec_opt,
-            a_vec_opt=all_vars.a_vec_opt,
-            peak_vals=all_vars.peak_vals,
+            ranges_opt=all_vars.ranges_opt,
+            range_rates_opt=all_vars.range_rates_opt,
+            range_accelerations_opt=all_vars.range_accelerations_opt,
+            mf_opt_response=all_vars.mf_opt_response,
             dc=all_vars.dc,
             t=all_vars.t,
             epoch_us=int(self.data.epoch_bounds[0]),
@@ -228,23 +230,23 @@ class OptimizeProcess(
             A dictionary containing the output with attributes such as dimensions, long names and units.
         """
         return {
-            f"{output.r_vec_opt=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.r_vec_opt,
+            f"{output.ranges_opt=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.ranges_opt,
                 # dims=[("num_cohints_per_file", "t")], #TODO
                 long_name="Fine tuned range",
             ),
-            f"{output.v_vec_opt=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.v_vec_opt,
+            f"{output.range_rates_opt=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.range_rates_opt,
                 # dims=[("num_cohints_per_file", "t")], #TODO
                 long_name="Fine tuned range-rate",
             ),
-            f"{output.a_vec_opt=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.a_vec_opt,
+            f"{output.range_accelerations_opt=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.range_accelerations_opt,
                 # dims=[("num_cohints_per_file", "t")], #TODO
                 long_name="Fine tuned acceleration",
             ),
-            f"{output.peak_vals=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.peak_vals,
+            f"{output.mf_opt_response=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.mf_opt_response,
                 # dims=[("num_cohints_per_file", "t")], #TODO
                 long_name="Generalized Matched Filter fine tuned peak output values",
             ),

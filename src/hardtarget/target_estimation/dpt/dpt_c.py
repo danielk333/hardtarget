@@ -35,7 +35,7 @@ def fast_dpt_c(
     """
 
     size = (len(pro_params.ranges),)
-    dc, vals, v, a, phi = default_mf_vars_items(size)
+    dc, mf_responses, doppler_frequencies, range_accelerations, phases = default_mf_vars_items(size)
 
     tx = tx.flatten()
     # Below comments are for ctypes argument error debugging
@@ -51,11 +51,11 @@ def fast_dpt_c(
         pro_params.rel_rgs.size,  # 9
         cfg_params.frequency_decimation,  # 10
         pro_params.decimation,  # 11
-        vals,  # 12
+        mf_responses,  # 12
         dc,  # 13
-        v,  # 14
-        a,  # 15
-        phi,  # 16
+        doppler_frequencies,  # 14
+        range_accelerations,  # 15
+        phases,  # 16
         pro_params.il1_rx_window_indices,  # 17
         pro_params.il0_dec_rx_window_indices.astype("i4"),  # 18
         pro_params.decimated_read_length,  # 19
@@ -70,4 +70,11 @@ def fast_dpt_c(
     if error_code != 0:
         raise RuntimeError(f"DPT C-function returned error {error_code}")
 
-    return MFVariables(vals=vals, dc=dc, v=v, a=a, phi=phi, tx_pwr=tx_pwr)
+    return MFVariables(
+        mf_responses=mf_responses,
+        dc=dc,
+        doppler_frequencies=doppler_frequencies,
+        range_accelerations=range_accelerations,
+        phases=phases,
+        tx_pwr=tx_pwr,
+    )

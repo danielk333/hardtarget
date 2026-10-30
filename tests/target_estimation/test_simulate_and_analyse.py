@@ -205,24 +205,24 @@ class TestTargetEstimation:
                 nf_vec = np.nanmedian(_out_args.dc, axis=0)
                 nf_vec = nf_vec.reshape((1, nf_vec.size))
                 nf_range = np.nanmedian(nf_vec, axis=0)
-                snr = hardtarget.noise.snr(_out_args.vals, nf_range)
+                snr = hardtarget.noise.snr(_out_args.mf_reponse_grid, nf_range)
                 r_inds = np.argmax(_out_args.vals, axis=1)
                 coh_inds = np.arange(_out_args.vals.shape[0])
                 snr = snr[coh_inds, r_inds]
 
-                axes[0, 0].plot(t, _out_args.r_vec * 1e-3 * 0.5, c="blue", label="r_vec")
+                axes[0, 0].plot(t, _out_args.ranges * 1e-3 * 0.5, c="blue", label="r_vec")
                 axes[0, 0].plot(t_abs, sim_r * 1e-3 * 0.5, c="red", label="sim_r")
                 axes[0, 0].set_xlabel("Time [s]")
                 axes[0, 0].set_ylabel("range [km]")
                 axes[0, 0].legend(loc="upper left")
 
-                axes[0, 1].plot(t, _out_args.v_vec * 1e-3 * 0.5, c="blue", label="v_vec")
+                axes[0, 1].plot(t, _out_args.range_rates * 1e-3 * 0.5, c="blue", label="v_vec")
                 axes[0, 1].plot(t_abs, sim_v * 1e-3 * 0.5, c="red", label="sim_v")
                 axes[0, 1].set_xlabel("Time [s]")
                 axes[0, 1].set_ylabel("range rate [km/s]")
                 axes[0, 1].legend(loc="upper left")
 
-                axes[1, 0].plot(t, _out_args.a_vec * 0.5, c="blue", label="a_vec")
+                axes[1, 0].plot(t, _out_args.range_accelerations * 0.5, c="blue", label="a_vec")
                 axes[1, 0].plot(t_abs, sim_a * 0.5, c="red", label="sim_a")
                 axes[1, 0].set_xlabel("Time [s]")
                 axes[1, 0].set_ylabel("acceleration [m/s^2]")
@@ -237,9 +237,9 @@ class TestTargetEstimation:
 
             out_args, exp_def, cfg_params, pro_params = hardtarget.load_analysed_data(tmp_analysis_path)
 
-            dr = out_args.r_vec - sim_r[:-1]
-            dv = out_args.v_vec - sim_v[:-1]
-            da = out_args.a_vec - sim_a[:-1]
+            dr = out_args.ranges - sim_r[:-1]
+            dv = out_args.range_rates - sim_v[:-1]
+            da = out_args.range_accelerations - sim_a[:-1]
 
             def assert_simulated_vs_estimated(delta, limit, param_str):
                 mean_error = np.abs(np.mean(delta))

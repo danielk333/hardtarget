@@ -34,7 +34,7 @@ def fast_dpt_np(
     """
 
     size = (len(pro_params.ranges),)
-    dc, vals, v, a, phi = default_mf_vars_items(size)
+    dc, mf_responses, doppler_frequencies, range_accelerations, phases = default_mf_vars_items(size)
 
     for ri, rg in enumerate(pro_params.rel_rgs):
         for sub_res in range(cfg_params.range_gate_sub_resolution):
@@ -63,10 +63,10 @@ def fast_dpt_np(
             spec_peak = np.argmax(ft2)
 
             dc[index] = np.median(ft2)
-            vals[index] = ft2[spec_peak]
-            v[index] = pro_params.fft_frequencies[spec_peak]
-            a[index] = pro_params.accelerations[dspec_peak]
-            phi[index] = np.angle(ft[spec_peak])
+            mf_responses[index] = ft2[spec_peak]
+            doppler_frequencies[index] = pro_params.fft_frequencies[spec_peak]
+            range_accelerations[index] = pro_params.accelerations[dspec_peak]
+            phases[index] = np.angle(ft[spec_peak])
 
             # Refine acceleration and phase
             v_index_p = spec_peak
@@ -92,9 +92,9 @@ def fast_dpt_np(
                         pro_params.accelerations[dspec_peak + 1],
                     ),
                 )
-                v[index] = f_est
-                a[index] = a_est
-                phi[index] = phi_est
+                doppler_frequencies[index] = f_est
+                range_accelerations[index] = a_est
+                phases[index] = phi_est
             elif cfg_params.refine_doppler:
                 _, f_est, phi_est = dtft_solve(
                     decoded_signal=pro_params.acceleration_phasors[dspec_peak] * echo,
@@ -105,15 +105,15 @@ def fast_dpt_np(
                         pro_params.fft_frequencies[v_index_p],
                     ),
                 )
-                v[index] = f_est
-                phi[index] = phi_est
+                doppler_frequencies[index] = f_est
+                phases[index] = phi_est
 
     # TODO: add phase here and fix return values to not be inds, use dtft opt to get v and phase
     return MFVariables(
-        vals=vals,
+        mf_responses=mf_responses,
         dc=dc,
-        v=v,
-        a=a,
-        phi=phi,
+        doppler_frequencies=doppler_frequencies,
+        range_accelerations=range_accelerations,
+        phases=phases,
         tx_pwr=tx_pwr,
     )

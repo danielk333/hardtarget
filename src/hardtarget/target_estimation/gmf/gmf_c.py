@@ -35,7 +35,7 @@ def fast_gmf_c(
     """
 
     size = (len(pro_params.ranges),)
-    dc, vals, v, a, phi = default_mf_vars_items(size)
+    dc, mf_responses, doppler_frequencies, range_accelerations, phases = default_mf_vars_items(size)
 
     tx = tx.flatten()
 
@@ -53,11 +53,11 @@ def fast_gmf_c(
         pro_params.rel_rgs.size,  # 10
         cfg_params.frequency_decimation,  # 11
         pro_params.decimation,  # 12
-        vals,  # 13
+        mf_responses,  # 13
         dc,  # 14
-        v,  # 15
-        a,  # 16
-        phi,  # 17
+        doppler_frequencies,  # 15
+        range_accelerations,  # 16
+        phases,  # 17
         pro_params.il1_rx_window_indices,  # 18
         pro_params.il0_dec_rx_window_indices.astype("i4"),  # 19
         pro_params.decimated_read_length,  # 20
@@ -69,4 +69,11 @@ def fast_gmf_c(
     )
     assert error_code == 0, f"GMF C-function returned error {error_code}"
 
-    return MFVariables(vals=vals, dc=dc, v=v, a=a, phi=phi, tx_pwr=tx_pwr)
+    return MFVariables(
+        mf_responses=mf_responses,
+        dc=dc,
+        doppler_frequencies=doppler_frequencies,
+        range_accelerations=range_accelerations,
+        phases=phases,
+        tx_pwr=tx_pwr,
+    )

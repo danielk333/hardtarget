@@ -203,11 +203,11 @@ class TargetEstimationProcess(
         """Stack the results from the analysis"""
 
         return MFVariables(
-            vals=np.stack([x.vals for x in vars_list], axis=0),
+            mf_responses=np.stack([x.mf_responses for x in vars_list], axis=0),
             dc=np.stack([x.dc for x in vars_list], axis=0),
-            v=np.stack([x.v for x in vars_list], axis=0),
-            a=np.stack([x.a for x in vars_list], axis=0),
-            phi=np.stack([x.phi for x in vars_list], axis=0),
+            doppler_frequencies=np.stack([x.doppler_frequencies for x in vars_list], axis=0),
+            range_accelerations=np.stack([x.range_accelerations for x in vars_list], axis=0),
+            phases=np.stack([x.phases for x in vars_list], axis=0),
             tx_pwr=np.stack([x.tx_pwr for x in vars_list], axis=0),
         )
 
@@ -231,7 +231,7 @@ class TargetEstimationProcess(
         Returns:
             Output data
         """
-        num_cohints = all_vars.vals.shape[0]
+        num_cohints = all_vars.mf_responses.shape[0]
         coh_ints = np.arange(num_cohints)
 
         # Substracting background level
@@ -239,16 +239,17 @@ class TargetEstimationProcess(
         noise_floor = savgol_filter(noise_floor, 2000, 1, mode="nearest")
 
         # Calculating signal to noise ratio
-        snr = noise.snr(all_vars.vals, noise_floor)
+        snr_grid = noise.snr(all_vars.mf_responses, noise_floor)
 
         # finding peaks
-        r_inds = np.argmax(snr, axis=1)
-        snr_vec = snr[coh_ints, r_inds]
-        r_vec = pro_params.ranges[r_inds]
-        v_vec = all_vars.v[coh_ints, r_inds]
-        a_vec = all_vars.a[coh_ints, r_inds]
-        g_vec = all_vars.vals[coh_ints, r_inds]
-        p_vec = all_vars.phi[coh_ints, r_inds]
+        r_inds = np.argmax(snr_grid, axis=1)
+        snr = snr_grid[coh_ints, r_inds]
+        ranges = pro_params.ranges[r_inds]
+        range_rate_grid = all_vars.doppler_frequencies * self.exp_def.wavelength
+        range_rates = range_rate_grid[coh_ints, r_inds]
+        range_accelerations = all_vars.range_accelerations[coh_ints, r_inds]
+        phases = all_vars.phases[coh_ints, r_inds]
+        mf_response = all_vars.mf_responses[coh_ints, r_inds]
 
         _t_conv = (cfg_params.n_ipp * exp_def.t_ipp_usec) * 1e-6
         t = np.arange(num_cohints) * _t_conv + file_idx_sample * exp_def.t_samp_usec * 1e-6
@@ -260,21 +261,21 @@ class TargetEstimationProcess(
             pointing_vec[i, 1] = pointing.elevation
 
         return MFOutArgs(
-            num_cohints_per_file=num_cohints,
-            vals=all_vars.vals,
-            dc=all_vars.dc,
+            n_cohints=num_cohints,
+            mf_response_grid=all_vars.mf_responses,
+            noise_estimate_grid=all_vars.dc,
+            snr_grid=snr_grid,
+            range_rate_grid=range_rate_grid,
+            range_acceleration_grid=all_vars.range_accelerations,
+            phase_grid=all_vars.phases,
             tx_pwr=all_vars.tx_pwr,
+            pointing=pointing_vec,
             snr=snr,
-            v=all_vars.v,
-            a=all_vars.a,
-            phi=all_vars.phi,
-            snr_vec=snr_vec,
-            r_vec=r_vec,
-            v_vec=v_vec,
-            a_vec=a_vec,
-            p_vec=p_vec,
-            g_vec=g_vec,
-            pointing_vec=pointing_vec,
+            ranges=ranges,
+            range_rates=range_rates,
+            range_accelerations=range_accelerations,
+            phases=phases,
+            mf_response=mf_response,
             epoch_us=int(self.data.epoch_bounds[0]),
             t=t,
         )
@@ -290,41 +291,48 @@ class TargetEstimationProcess(
             A dictionary containing the output with attributes such as dimensions, long names and units.
         """
 
-        str_dims_num_cohints_per_file = f"{output.num_cohints_per_file=}".split("=")[0].split(".")[1]
+        str_dims_num_cohints_per_file = f"{output.n_cohints=}".split("=")[0].split(".")[1]
         str_t = f"{output.t=}".split("=")[0].split(".")[1]
         return {
             str_dims_num_cohints_per_file: DataItem(
-                data=output.num_cohints_per_file,
+                data=output.n_cohints,
                 long_name="Number of cohints per file",
                 scale=True,
             ),
-            f"{output.vals=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.vals,
+            f"{output.mf_response_grid=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.mf_response_grid,
                 dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
                 long_name="Generalized Matched Filter output values",
             ),
-            f"{output.dc=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.dc,
+            f"{output.noise_estimate_grid=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.noise_estimate_grid,
                 dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
                 long_name="Range dependant noise floor (0-frequency gmf output)",
             ),
-            f"{output.v=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.v,
+            f"{output.snr_grid=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.snr_grid,
+                dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
+                long_name="SNR output values",
+            ),
+            f"{output.range_rate_grid=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.range_rate_grid,
                 dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
                 # TODO: update the long names descriptions, we no longer allow output
-                # with no reduction
-                long_name="If range_rate is reduced, contains the best range rate for each left over axis",
+                # with no reduction, should be
+                long_name="If range_rate is reduced, contains the best range rate for each left over axis TODO NOT CORRECT",
                 units="m/s",
             ),
-            f"{output.a=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.a,
+            f"{output.range_acceleration_grid=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.range_acceleration_grid,
                 dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
+                # TODO: update the long names descriptions, we no longer allow output
+                # with no reduction, should be
                 long_name="If acceleration is reduced, contains the best acceleration "
                 "index for each left over axis",
                 units="m/s²",
             ),
-            f"{output.phi=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.a,
+            f"{output.phase_grid=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.phase_grid,
                 dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
                 long_name="Phase",
                 units="rad",
@@ -336,45 +344,40 @@ class TargetEstimationProcess(
             ),
             f"{output.snr=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.snr,
-                dims=[(str_dims_num_cohints_per_file, str_t)],
-                long_name="SNR for all gates",
-            ),
-            f"{output.snr_vec=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.snr_vec,
                 dims=[(str_dims_num_cohints_per_file, "1")],
                 long_name="SNR at peak GMF",
             ),
-            f"{output.r_vec=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.r_vec,
+            f"{output.ranges=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.ranges,
                 dims=[(str_dims_num_cohints_per_file, "1")],
                 long_name="Range at peak GMF",
                 units="m",
             ),
-            f"{output.v_vec=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.v_vec,
+            f"{output.range_rates=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.range_rates,
                 dims=[(str_dims_num_cohints_per_file, "1")],
                 long_name="Range rate at peak GMF",
                 units="m/s",
             ),
-            f"{output.a_vec=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.a_vec,
+            f"{output.range_accelerations=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.range_accelerations,
                 dims=[(str_dims_num_cohints_per_file, "1")],
                 long_name="Acceleration at peak GMF",
                 units="m/s²",
             ),
-            f"{output.g_vec=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.g_vec,
+            f"{output.mf_response=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.mf_response,
                 dims=[(str_dims_num_cohints_per_file, "1")],
                 long_name="Peak GMF",
             ),
-            f"{output.p_vec=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.p_vec,
+            f"{output.phases=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.phases,
                 dims=[(str_dims_num_cohints_per_file, "1")],
                 long_name="Phase at peak GMF",
                 units="rad",
             ),
-            f"{output.pointing_vec=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.pointing_vec,
+            f"{output.pointing=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.pointing,
                 dims=[(str_dims_num_cohints_per_file, "2")],
                 long_name="Radar pointing data (azimuth, elevation)",
                 units="[azimuth, elevation]",

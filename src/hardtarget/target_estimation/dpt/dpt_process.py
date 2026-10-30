@@ -133,14 +133,14 @@ class DPTProcess(TargetEstimationProcess[DPTCfgParams, DPTProParams]):
                 self.pro_params,
             )
             # TODO: for now since we expect physical units at this level do the conversion here
-            mfvars.v[:] = mfvars.v * self.exp_def.wavelength
+            # mfvars.v[:] = mfvars.v * self.exp_def.wavelength
             return mfvars
         else:
             return MFVariables(
-                vals=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
+                mf_responses=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
                 dc=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
-                v=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
-                a=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
-                phi=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
+                doppler_frequencies=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
+                range_accelerations=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
+                phases=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
                 tx_pwr=np.array(tx_pwr),
             )

@@ -36,7 +36,7 @@ def fast_gmf_np(
     n_acc = pro_params.fgmf_acceleration_phasors.shape[0]
 
     size = (len(pro_params.ranges),)
-    dc, vals, v, a, phi = default_mf_vars_items(size)
+    dc, mf_responses, doppler_frequencies, range_accelerations, phases = default_mf_vars_items(size)
 
     for ri, rg in enumerate(pro_params.rel_rgs):
         for sub_res in range(cfg_params.range_gate_sub_resolution):
@@ -64,20 +64,20 @@ def fast_gmf_np(
                 mi = np.argmax(ft2)
                 pwr, f_est, phi_est = ft2[mi], pro_params.fft_frequencies[mi], np.angle(ft[mi])
 
-                if pwr > vals[index]:
-                    vals[index] = pwr
+                if pwr > mf_responses[index]:
+                    mf_responses[index] = pwr
                     # TODO: the convention should be that these are signal specific numbers, i.e.
                     # doppler frequency and cycle acceleration (i.e. cycle/s and cycle/s^2), not
                     # physical units like m/s och m/s^2
 
                     # doppler that gives highest integrated energy at this range gate
-                    v[index] = f_est
+                    doppler_frequencies[index] = f_est
                     v_index = int(mi)
                     # acceleration that gives highest integrated energy at this range gate
-                    a[index] = pro_params.accelerations[ai]
+                    range_accelerations[index] = pro_params.accelerations[ai]
                     a_index = ai
                     # phase at the best acceleration and range rate
-                    phi[index] = phi_est
+                    phases[index] = phi_est
                     dc[index] = np.median(ft2)
 
             # Refine acceleration and phase
@@ -107,9 +107,9 @@ def fast_gmf_np(
                         pro_params.accelerations[a_index + 1],
                     ),
                 )
-                v[index] = f_est
-                a[index] = a_est
-                phi[index] = phi_est
+                doppler_frequencies[index] = f_est
+                range_accelerations[index] = a_est
+                phases[index] = phi_est
             elif cfg_params.refine_doppler:
                 pwr, f_est, phi_est = dtft_solve(
                     decoded_signal=pro_params.fgmf_acceleration_phasors[a_index] * echo,
@@ -120,15 +120,15 @@ def fast_gmf_np(
                         pro_params.fft_frequencies[v_index_p],
                     ),
                 )
-                v[index] = f_est
-                phi[index] = phi_est
+                doppler_frequencies[index] = f_est
+                phases[index] = phi_est
     return MFVariables(
-        vals=vals,
+        mf_responses=mf_responses,
         dc=dc,
-        v=v,
-        a=a,
+        doppler_frequencies=doppler_frequencies,
+        range_accelerations=range_accelerations,
         tx_pwr=tx_pwr,
-        phi=phi,
+        phases=phases,
     )
 
 
@@ -158,11 +158,11 @@ def fast_gmf_no_reduce_np(
     # TODO: Correct this function, looks to not have worked in a while
 
     return MFVariables(
-        vals=np.empty((1), dtype=np.float64),
+        mf_responses=np.empty((1), dtype=np.float64),
         dc=np.empty((1), dtype=np.float64),
-        v=np.empty((1), dtype=np.float64),
-        a=np.empty((1), dtype=np.float64),
-        phi=np.empty((1), dtype=np.float64),
+        doppler_frequencies=np.empty((1), dtype=np.float64),
+        range_accelerations=np.empty((1), dtype=np.float64),
+        phases=np.empty((1), dtype=np.float64),
         tx_pwr=np.empty((1), dtype=np.float32),
     )
 

@@ -238,20 +238,20 @@ def test_verify_analysis_orbit_data(
     uw_p_rel = (2 * np.pi * r_rel) / exp.wavelength
 
     # Extract indexes where an object is present
-    snrdb = 10 * np.log10(out.snr_vec)
+    snrdb = 10 * np.log10(out.snr)
     inds = snrdb > snrdb_limit
 
     # Calculate delta range (real vs estimated)
-    dr = r_rel[inds] - out.r_vec[inds]
+    dr = r_rel[inds] - out.ranges[inds]
     dr_limit = 100
 
     # Calculate delta velocity (real vs estimated)
-    dv = v_rel[inds] - out.v_vec[inds]
+    dv = v_rel[inds] - out.range_rates[inds]
     dv_limit = 5
 
     # Calculate delta phase (real vs estimated)
     # uw_p_rel = p_rel
-    uw_p_est = out.p_vec
+    uw_p_est = out.phases
     aligned_p_rel = uw_p_rel - uw_p_rel[0]
     aligned_p_est = uw_p_est - uw_p_est[0]
     dp = np.abs(aligned_p_rel[inds] - aligned_p_est[inds])
@@ -266,7 +266,7 @@ def test_verify_analysis_orbit_data(
         ax[0, 0].plot(t_analysed, (r_rel * 0.5) / 1000, marker=".", color="g", label="Real range")
         ax[0, 0].plot(
             t_analysed[inds],
-            (out.r_vec[inds] * 0.5) / 1000,
+            (out.ranges[inds] * 0.5) / 1000,
             marker=".",
             ls="none",
             color="r",
@@ -290,7 +290,7 @@ def test_verify_analysis_orbit_data(
         # Real vs estimated velocity
         ax[1, 0].plot(t_analysed[inds], v_rel[inds], marker=".", color="g", label="Real vel")
         ax[1, 0].plot(
-            t_analysed[inds], out.v_vec[inds], marker=".", color="r", ls="none", label="Estimated vel"
+            t_analysed[inds], out.range_rates[inds], marker=".", color="r", ls="none", label="Estimated vel"
         )
         if include_xcorr:
             ax[1, 0].plot(
@@ -350,7 +350,7 @@ def test_verify_analysis_orbit_data(
 
         #  Orbit vs position
         pointing_k = spherical.sph_to_cart(
-            np.array([out.pointing_vec[0, 0], out.pointing_vec[0, 1], 1]),
+            np.array([out.pointing[0, 0], out.pointing[0, 1], 1]),
             degrees=True,
         )
         current_param = radar_station.beam_parameters.copy()
@@ -451,25 +451,25 @@ def test_verify_analysis_orbit_data(
         fig.suptitle(f"{method_lib=} vs SENTINEL-2B high precision orbit data")
 
         # fit data
-        r_sigma = (r_rel[inds] - out.r_vec[inds]) ** 2
-        v_sigma = (v_rel[inds] - out.v_vec[inds]) ** 2
+        r_sigma = (r_rel[inds] - out.ranges[inds]) ** 2
+        v_sigma = (v_rel[inds] - out.range_rates[inds]) ** 2
         fit = fit_trajectory(
             t_analysed[inds],
-            out.r_vec[inds],
+            out.ranges[inds],
             t_analysed[inds],
-            -out.v_vec[inds],
+            -out.range_rates[inds],
             range_variances=r_sigma,
             range_rate_variances=v_sigma,
             reference_time=None,
         )
         fig, ax = plt.subplots(2, 2, figsize=(11, 7), sharex="col")
-        ax[0, 0].plot(t_analysed[inds], out.r_vec[inds] * 1e-3, ".", label="Observations")
+        ax[0, 0].plot(t_analysed[inds], out.ranges[inds] * 1e-3, ".", label="Observations")
         ax[0, 0].plot(t_analysed[inds], fit.range(t_analysed[inds]) * 1e-3, label="Fit")
         ax[0, 0].set_ylabel("Range [km]")
         ax[0, 0].legend()
         ax[0, 0].set_title("Range observation vs fit")
 
-        ax[0, 1].plot(t_analysed[inds], out.v_vec[inds] * 1e-3, ".", label="Observations")
+        ax[0, 1].plot(t_analysed[inds], out.range_rates[inds] * 1e-3, ".", label="Observations")
         ax[0, 1].plot(t_analysed[inds], -fit.range_rate(t_analysed[inds]) * 1e-3, label="Fit")
         ax[0, 1].set_ylabel("Range-rate [km/s]")
         ax[0, 1].legend()

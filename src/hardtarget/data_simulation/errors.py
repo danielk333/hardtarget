@@ -280,17 +280,17 @@ def monte_carlo_sample_errors(
     )
     out_data, exp_def, _, _ = output
 
-    results["range"] = out_data.r_vec
-    results["range_rate"] = out_data.v_vec
-    results["acceleration"] = out_data.a_vec
+    results["range"] = out_data.ranges
+    results["range_rate"] = out_data.range_rates
+    results["acceleration"] = out_data.range_accelerations
     results["snr"] = np.max(out_data.snr, axis=1)
     dsnr = np.max(out_data.snr, axis=1)
     for ind in range(snr_len):
         dsnr[(ind * samples) : ((ind + 1) * samples)] = -snr[ind]
-    results["delta_r"] = out_data.r_vec - range0
-    results["delta_v"] = out_data.v_vec - vel0
-    results["delta_a"] = out_data.a_vec - acel0
+    results["delta_r"] = out_data.ranges - range0
+    results["delta_v"] = out_data.range_rates - vel0
+    results["delta_a"] = out_data.range_accelerations - acel0
     results["delta_snr"] = dsnr
-    results["cov"] = np.cov(np.stack([out_data.r_vec, out_data.v_vec, out_data.a_vec]))
+    results["cov"] = np.cov(np.stack([out_data.ranges, out_data.range_rates, out_data.range_accelerations]))
 
     return results
