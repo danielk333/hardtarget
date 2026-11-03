@@ -106,7 +106,12 @@ def load_analysed_data(
     paths = collect_paths(
         data_dir, start_time=start_time, end_time=end_time, relative_time=relative_time, method=method
     )
-    paths = sorted(paths, key=lambda p: int(re.search(r"\d+", p.stem).group()))
+
+    def get_key(path: Path) -> int:
+        match = re.search(r"\d+", path.stem)
+        return int(match.group()) if match else 0
+
+    paths = sorted(paths, key=get_key)
 
     if chunk_size is None or chunk_size == 0:
         return collect_analysis_data(paths)
@@ -166,9 +171,9 @@ def collect_paths(
         fl_epochs = [(get_start_time(file), file) for file in fl]
         fl_epochs.sort(key=lambda x: x[0])
 
-        file_epoch, file_name = zip(*fl_epochs)
-        file_epoch = np.array(file_epoch)
-        file_name = np.array(file_name)
+        f_epoch, f_name = zip(*fl_epochs)
+        file_epoch = np.array(f_epoch)
+        file_name = np.array(f_name)
 
         epoch_unix = file_epoch[0]
         max_unix = file_epoch[-1]

@@ -15,10 +15,10 @@ from typing import Any, Generic
 
 import numpy as np
 import numpy.typing as npt
-import scipy.signal as sc_signal
 from radardef.components import DataLoader
 from radardef.tools.mpi_tools import CommBar
 from radardef.types import Pointing
+from scipy import signal
 
 from hardtarget.constants import AnalysisMethod, ConfigSubSection, Impl, MethodLib, ReceiverChainModel
 from hardtarget.data_handling import dump_params_to_file
@@ -721,9 +721,9 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
         tx = tx[self.pro_params.tx_stencil, :]
         if self.pro_params.decimation > 1:
             window_length = self.pro_params.decimation
-            rx = sc_signal.lfilter(np.ones(window_length) / window_length, [1.0], rx)
+            rx = signal.lfilter(np.ones(window_length) / window_length, [1.0], rx)  # type: ignore[attr-defined]
             rx = np.array(rx[::window_length])
-            tx = sc_signal.lfilter(np.ones(window_length) / window_length, [1.0], tx)
+            tx = signal.lfilter(np.ones(window_length) / window_length, [1.0], tx)  # type: ignore[attr-defined]
             tx = np.array(tx[::window_length])
 
         return ExtractedSignals(
