@@ -125,7 +125,7 @@ def plot_detections(
     nf_vec = np.nanmedian(out_data.noise_estimate_grid, axis=0)
     nf_vec = nf_vec.reshape((1, nf_vec.size))
 
-    snr = out_data.snr
+    snr = out_data.snr_grid
     snr = snr[coh_inds, r_inds]
     snrdb = 10 * np.log10(snr)
 
