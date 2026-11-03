@@ -154,6 +154,38 @@ void fft_shift_1d(fftwf_complex* data, int len) {
     free(tmp);
 }
 
+double calc_median_float(float* scratch, int n) {
+    if (n <= 0) return 0.0;
+
+    int k = n / 2;
+    int l = 0;
+    int m = n - 1;
+
+    while (l < m) {
+        float x = scratch[k];
+        int i = l;
+        int j = m;
+
+        do {
+            while (scratch[i] < x) i++;
+            while (x < scratch[j]) j--;
+
+            if (i <= j) {
+                float a = scratch[i];
+                scratch[i] = scratch[j];
+                scratch[j] = a;
+                i++;
+                j--;
+            }
+        } while (i <= j);
+
+        if (j < k) l = i;
+        if (k < i) m = j;
+    }
+
+    return (double)scratch[k];
+}
+
 double calc_median_wirth(fftwf_complex* ft, int n, float* scratch) {
     if (n <= 0) return 0.0;
 
@@ -164,29 +196,64 @@ double calc_median_wirth(fftwf_complex* ft, int n, float* scratch) {
         scratch[i] = (r * r) + (im * im);
     }
 
-    // Wirth iterative search, k = middle
-    int k = n / 2;
-    int l = 0;
-    int m = n - 1;
+    return calc_median_float(scratch, n);
+}
 
-    while (l < m) {
-        float x = scratch[k];
-        int i = l;
-        int j = m;
-        do {
-            while (scratch[i] < x) i++;
-            while (x < scratch[j]) j--;
-            if (i <= j) {
-                float a = scratch[i];
-                scratch[i] = scratch[j];
-                scratch[j] = a;
-                i++;
-                j--;
-            }
-        } while (i <= j);
-        if (j < k) l = i;
-        if (k < i) m = j;
+double
+estimate_noise_floor(fftwf_complex* ft, int n, int peak_index, float peak_threshold, int guard_cells, float* scratch) {
+    float real = ft[peak_index][0];
+    float imag = ft[peak_index][1];
+    float peak_power = real * real + imag * imag;
+
+    // Threshold for peak ends
+    float threshold = peak_power * 0.5f;
+
+    int left = peak_index;
+    while (left > 0) {
+        float r = ft[left - 1][0];
+        float im = ft[left - 1][1];
+
+        if (r * r + im * im < threshold) break;
+        left--;
     }
 
-    return (double)scratch[k];
+    int right = peak_index;
+    while (right < n - 1) {
+        float r = ft[right + 1][0];
+        float im = ft[right + 1][1];
+
+        if (r * r + im * im < threshold) break;
+        right++;
+    }
+
+    left = (left > guard_cells) ? left - guard_cells : 0;
+    right = (right + guard_cells < n) ? right + guard_cells : n - 1;
+
+    // Collect remaining samples
+    int count = 0;
+
+    for (int i = 0; i < left; i++) {
+        float r = ft[i][0];
+        float im = ft[i][1];
+        scratch[count++] = r * r + im * im;
+    }
+
+    for (int i = right + 1; i < n; i++) {
+        float r = ft[i][0];
+        float im = ft[i][1];
+        scratch[count++] = r * r + im * im;
+    }
+
+    if (count < 10) {
+        return calc_median_wirth(ft, n, scratch);
+    }
+
+    double noise = calc_median_float(scratch, count);
+
+    // If peak is not significant, use original spectrum
+    if (peak_power < peak_threshold * noise) {
+        return calc_median_wirth(ft, n, scratch);
+    }
+
+    return noise;
 }

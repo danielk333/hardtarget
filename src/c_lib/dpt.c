@@ -13,31 +13,31 @@ Fast Discrete Polynomial Phase transform
 TODO: this can be quite optimized by removing unnessary operations
 */
 int fdpt(
-    float* tx,                 // 1
-    int tx_len,                // 2
-    float* rx,                 // 3
-    int rx_len,                // 4
-    int sub_res_len,           // 5
-    float* acc_phasors,        // 6
-    double* accelerations,     // 7
-    int* rgs,                  // 8
-    int n_rg,                  // 9
-    int frequency_decimation,  // 10
-    int decimation,            // 11
-    double* vals,              // 12
-    double* dc,                // 13
-    double* v,                 // 14
-    double* a,                 // 15
-    double* phi,               // 16
-    int* rx_window,            // 17
-    int* dec_rx_inds,          // 18
-    int dec_signal_len,        // 19
-    int dec_tau_samp,          // 20
-    double* fft_frequencies,   // 21
-    int fft_frequencies_len,   // 22
-    float sample_rate,         // 23
-    int refine_acceleration,   // 24
-    int refine_doppler         // 25
+    float* tx,                    // 1
+    int tx_len,                   // 2
+    float* rx,                    // 3
+    int rx_len,                   // 4
+    int sub_res_len,              // 5
+    float* acc_phasors,           // 6
+    double* accelerations,        // 7
+    int* rgs,                     // 8
+    int n_rg,                     // 9
+    int frequency_decimation,     // 10
+    int decimation,               // 11
+    double* mf_response,          // 12
+    double* noise_estimate,       // 13
+    double* doppler_frequencies,  // 14
+    double* range_accelerations,  // 15
+    double* phases,               // 16
+    int* rx_window,               // 17
+    int* dec_rx_inds,             // 18
+    int dec_signal_len,           // 19
+    int dec_tau_samp,             // 20
+    double* fft_frequencies,      // 21
+    int fft_frequencies_len,      // 22
+    float sample_rate,            // 23
+    int refine_acceleration,      // 24
+    int refine_doppler            // 25
 ) {
     fftwf_complex* echo;
     fftwf_complex* in;
@@ -101,10 +101,11 @@ int fdpt(
 
             float real = crealf(out[in_peak]);
             float imag = cimagf(out[in_peak]);
-            vals[ind] = (real * real) + (imag * imag);
-            v[ind] = fft_frequencies[in_peak];    // frequency index
-            a[ind] = accelerations[in_tau_peak];  // acceleration
-            dc[ind] = calc_median_wirth(out, dec_signal_len, ft2);
+            mf_response[ind] = (real * real) + (imag * imag);
+            doppler_frequencies[ind] = fft_frequencies[in_peak];
+            range_accelerations[ind] = accelerations[in_tau_peak];
+            phases[ind] = atan2f(imag, real);
+            noise_estimate[ind] = estimate_noise_floor(out, dec_signal_len, in_peak, 5, 3, ft2);
 
             int v_ind_p = in_peak;
             if (in_peak < fft_frequencies_len - 1) {
@@ -122,14 +123,14 @@ int fdpt(
 
                 array_acc_multiply(echo, echo_len, acc_phasors, phasor_i, dec_opt_signal);
 
-                v[ind] = dtft_solve(
+                doppler_frequencies[ind] = dtft_solve(
                     dec_opt_signal,
                     echo_len,
                     sample_rate / (frequency_decimation * decimation),
                     fft_frequencies[v_ind_m],
                     fft_frequencies[v_ind_p],
                     &pwr,
-                    &phi[ind]
+                    &phases[ind]
                 );
             }
         }

@@ -8,7 +8,10 @@ from scipy import fft
 from hardtarget.target_estimation.dtft_solvers import dtft_solve, dtft_solve_with_acceleration
 from hardtarget.target_estimation.gmf.types import GMFCfgParams, GMFProParams
 from hardtarget.target_estimation.types import MFVariables
-from hardtarget.target_estimation.utils import default_mf_vars_items
+from hardtarget.target_estimation.utils import (
+    default_mf_vars_items,
+    estimate_noise_floor,
+)
 
 
 def fast_gmf_np(
@@ -36,7 +39,9 @@ def fast_gmf_np(
     n_acc = pro_params.fgmf_acceleration_phasors.shape[0]
 
     size = (len(pro_params.ranges),)
-    dc, mf_responses, doppler_frequencies, range_accelerations, phases = default_mf_vars_items(size)
+    noise_estimate, mf_responses, doppler_frequencies, range_accelerations, phases = default_mf_vars_items(
+        size
+    )
 
     for ri, rg in enumerate(pro_params.rel_rgs):
         for sub_res in range(cfg_params.range_gate_sub_resolution):
@@ -54,7 +59,7 @@ def fast_gmf_np(
             index = sub_res + ri * cfg_params.range_gate_sub_resolution
             a_index = -1
             v_index = -1
-
+            best_spectrum = None
             for ai in range(n_acc):
                 dec_signal[pro_params.il0_dec_rx_window_indices + drg] = (
                     pro_params.fgmf_acceleration_phasors[ai] * echo
@@ -78,7 +83,11 @@ def fast_gmf_np(
                     a_index = ai
                     # phase at the best acceleration and range rate
                     phases[index] = phi_est
-                    dc[index] = np.median(ft2)
+                    best_spectrum = ft2
+
+            # Calculate noise:
+            if best_spectrum is not None:
+                noise_estimate[index] = estimate_noise_floor(spectrum=best_spectrum, peak_index=v_index)
 
             # Refine acceleration and phase
             dec_signal[pro_params.il0_dec_rx_window_indices + drg] = (
@@ -124,7 +133,7 @@ def fast_gmf_np(
                 phases[index] = phi_est
     return MFVariables(
         mf_responses=mf_responses,
-        dc=dc,
+        noise_estimate=noise_estimate,
         doppler_frequencies=doppler_frequencies,
         range_accelerations=range_accelerations,
         tx_pwr=tx_pwr,
@@ -159,7 +168,7 @@ def fast_gmf_no_reduce_np(
 
     return MFVariables(
         mf_responses=np.empty((1), dtype=np.float64),
-        dc=np.empty((1), dtype=np.float64),
+        noise_estimate=np.empty((1), dtype=np.float64),
         doppler_frequencies=np.empty((1), dtype=np.float64),
         range_accelerations=np.empty((1), dtype=np.float64),
         phases=np.empty((1), dtype=np.float64),

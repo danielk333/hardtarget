@@ -28,3 +28,36 @@ def filter_low_tx_signal(
     tx_p = np.real(tx * np.conj(tx))
     inds = tx_p > tx_power_limit
     return rx_window_indices[inds], tx[inds]
+
+
+def estimate_noise_floor(
+    spectrum: npt.NDArray[np.floating],
+    peak_index: int,
+    peak_threshold: float = 5.0,
+    guard_cells: int = 3,
+) -> float:
+
+    reference = np.median(spectrum)
+    peak = spectrum[peak_index]
+
+    # If no significant peak return reference
+    if peak < peak_threshold * reference:
+        return float(reference)
+
+    threshold = peak / 2
+
+    # Find contiguous region around peak
+    above_threshold = spectrum >= threshold
+    left = peak_index
+    while left > 0 and above_threshold[left - 1]:
+        left -= 1
+
+    right = peak_index
+    while right < len(spectrum) - 1 and above_threshold[right + 1]:
+        right += 1
+
+    # Mask peak and guard cells
+    noise_mask = np.ones(len(spectrum), dtype=bool)
+    noise_mask[max(0, left - guard_cells) : min(len(spectrum), right + guard_cells + 1)] = False
+
+    return float(np.nanmedian(spectrum[noise_mask]))

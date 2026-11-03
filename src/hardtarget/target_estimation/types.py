@@ -89,11 +89,11 @@ class MFVariables(NamedTuple):
     """Container for compacting the variables set by the GMF Grid function."""
 
     mf_responses: npt.NDArray[np.float64]
-    dc: npt.NDArray[np.float64]  # 0-frequency gmf output as a function of range
+    noise_estimate: npt.NDArray[np.float64]
     doppler_frequencies: npt.NDArray[np.float64]
     range_accelerations: npt.NDArray[np.float64]
-    phases: npt.NDArray[np.float64]  # best fitting phase
-    tx_pwr: npt.NDArray[np.floating]  # tx power
+    phases: npt.NDArray[np.float64]
+    tx_pwr: npt.NDArray[np.floating]
 
 
 @dataclass(frozen=True)

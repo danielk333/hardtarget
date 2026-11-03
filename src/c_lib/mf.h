@@ -20,82 +20,61 @@ Choosing FFTW plan flag, citing [fftw.org docs](https://www.fftw.org/fftw3_doc/P
 
 #define FFT_PLAN_ID FFTW_MEASURE
 
-
-int fgmf_old(
-    float* tx,
-    int tx_len,
-    float* rx,
-    int rx_len,
-    int sub_res_len,
-    float* acc_phasors,
-    int n_accs,
-    int* rgs,
-    int n_rg,
-    int dec,
-    float* gmf_vec,
-    float* gmf_dc_vec,
-    int* v_vec,
-    int* a_vec,
-    int* rx_window,
-    int* dec_rx_inds,
-    int dec_signal_len
-);
-
 int fgmf(
-    float* tx,                 // 1
-    int tx_len,                // 2
-    float* rx,                 // 3
-    int rx_len,                // 4
-    int sub_res_len,           // 5
-    float* acc_phasors,        // 6
-    int n_accs,                // 7
-    double* accelerations,     // 8
-    int* rgs,                  // 9
-    int n_rg,                  // 10
-    int frequency_decimation,  // 11
-    int decimation,            // 12
-    double* vals,              // 13
-    double* dc,                // 14
-    double* v,                 // 15
-    double* a,                 // 16
-    double* phi,               // 17
-    int* rx_window,            // 18
-    int* dec_rx_inds,          // 19
-    int dec_signal_len,        // 20
-    double* fft_frequencies,   // 21
-    int fft_frequencies_len,   // 22
-    float sample_rate,         // 23
-    int refine_acceleration,   // 24
-    int refine_doppler         // 25
+    float* tx,                    // 1
+    int tx_len,                   // 2
+    float* rx,                    // 3
+    int rx_len,                   // 4
+    int sub_res_len,              // 5
+    float* acc_phasors,           // 6
+    int n_accs,                   // 7
+    double* accelerations,        // 8
+    int* rgs,                     // 9
+    int n_rg,                     // 10
+    int frequency_decimation,     // 11
+    int decimation,               // 12
+    double* mf_response,          // 13
+    double* noise_estimate,          // 14
+    double* doppler_frequencies,  // 15
+    double* range_accelerations,  // 16
+    double* phases,               // 17
+    int* rx_window,               // 18
+    int* dec_rx_inds,             // 19
+    int dec_signal_len,           // 20
+    double* fft_frequencies,      // 21
+    int fft_frequencies_len,      // 22
+    float sample_rate,            // 23
+    int refine_acceleration,      // 24
+    int refine_doppler            // 25
 );
 
 
 int fdpt(
-    float* tx,                 // 1
-    int tx_len,                // 2
-    float* rx,                 // 3
-    int rx_len,                // 4
-    int sub_res_len,           // 5
-    float* acc_phasors,        // 6
-    double* accelerations,     // 7
-    int* rgs,                  // 8
-    int n_rg,                  // 9
-    int frequency_decimation,  // 10
-    int decimation,            // 11
-    double* vals,              // 12
-    double* dc,                // 13
-    double* v,                 // 14
-    double* a,                 // 15
-    double* phi,               // 16
-    int* rx_window,            // 17
-    int* dec_rx_inds,          // 18
-    int dec_signal_len,        // 19
-    int dec_tau_samp,          // 20
-    double* fft_frequencies,   // 21
-    int fft_frequencies_len,   // 22
-    float sample_rate,         // 23
-    int refine_acceleration,   // 24
-    int refine_doppler         // 25
+    float* tx,                    // 1
+    int tx_len,                   // 2
+    float* rx,                    // 3
+    int rx_len,                   // 4
+    int sub_res_len,              // 5
+    float* acc_phasors,           // 6
+    double* accelerations,        // 7
+    int* rgs,                     // 8
+    int n_rg,                     // 9
+    int frequency_decimation,     // 10
+    int decimation,               // 11
+    double* mf_response,          // 12
+    double* noise_estimate,       // 13
+    double* doppler_frequencies,  // 14
+    double* range_accelerations,  // 15
+    double* phases,               // 16
+    int* rx_window,               // 17
+    int* dec_rx_inds,             // 18
+    int dec_signal_len,           // 19
+    int dec_tau_samp,             // 20
+    double* fft_frequencies,      // 21
+    int fft_frequencies_len,      // 22
+    float sample_rate,            // 23
+    int refine_acceleration,      // 24
+    int refine_doppler            // 25
 );
 
 int xcorr_echo_search(

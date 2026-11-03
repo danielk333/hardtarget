@@ -8,7 +8,7 @@ from scipy import fft
 from hardtarget.target_estimation.dpt.types import DPTCfgParams, DPTProParams
 from hardtarget.target_estimation.dtft_solvers import dtft_solve, dtft_solve_with_acceleration
 from hardtarget.target_estimation.types import MFVariables
-from hardtarget.target_estimation.utils import default_mf_vars_items
+from hardtarget.target_estimation.utils import default_mf_vars_items, estimate_noise_floor
 
 
 def fast_dpt_np(
@@ -34,7 +34,9 @@ def fast_dpt_np(
     """
 
     size = (len(pro_params.ranges),)
-    dc, mf_responses, doppler_frequencies, range_accelerations, phases = default_mf_vars_items(size)
+    noise_estimate, mf_responses, doppler_frequencies, range_accelerations, phases = default_mf_vars_items(
+        size
+    )
 
     for ri, rg in enumerate(pro_params.rel_rgs):
         for sub_res in range(cfg_params.range_gate_sub_resolution):
@@ -62,7 +64,7 @@ def fast_dpt_np(
             ft2 = np.abs(ft) ** 2
             spec_peak = np.argmax(ft2)
 
-            dc[index] = np.median(ft2)
+            noise_estimate[index] = estimate_noise_floor(spectrum=ft2, peak_index=int(spec_peak))
             mf_responses[index] = ft2[spec_peak]
             doppler_frequencies[index] = pro_params.fft_frequencies[spec_peak]
             range_accelerations[index] = pro_params.accelerations[dspec_peak]
@@ -108,10 +110,9 @@ def fast_dpt_np(
                 doppler_frequencies[index] = f_est
                 phases[index] = phi_est
 
-    # TODO: add phase here and fix return values to not be inds, use dtft opt to get v and phase
     return MFVariables(
         mf_responses=mf_responses,
-        dc=dc,
+        noise_estimate=noise_estimate,
         doppler_frequencies=doppler_frequencies,
         range_accelerations=range_accelerations,
         phases=phases,

@@ -204,7 +204,7 @@ class TargetEstimationProcess(
 
         return MFVariables(
             mf_responses=np.stack([x.mf_responses for x in vars_list], axis=0),
-            dc=np.stack([x.dc for x in vars_list], axis=0),
+            noise_estimate=np.stack([x.noise_estimate for x in vars_list], axis=0),
             doppler_frequencies=np.stack([x.doppler_frequencies for x in vars_list], axis=0),
             range_accelerations=np.stack([x.range_accelerations for x in vars_list], axis=0),
             phases=np.stack([x.phases for x in vars_list], axis=0),
@@ -235,7 +235,7 @@ class TargetEstimationProcess(
         coh_ints = np.arange(num_cohints)
 
         # Substracting background level
-        noise_floor = np.nanmedian(all_vars.dc, axis=0)
+        noise_floor = np.nanmedian(all_vars.noise_estimate, axis=0)
         noise_floor = savgol_filter(noise_floor, 2000, 1, mode="nearest")
 
         # Calculating signal to noise ratio
@@ -263,7 +263,7 @@ class TargetEstimationProcess(
         return MFOutArgs(
             n_cohints=num_cohints,
             mf_response_grid=all_vars.mf_responses,
-            noise_estimate_grid=all_vars.dc,
+            noise_estimate_grid=all_vars.noise_estimate,
             snr_grid=snr_grid,
             range_rate_grid=range_rate_grid,
             range_acceleration_grid=all_vars.range_accelerations,
@@ -307,7 +307,7 @@ class TargetEstimationProcess(
             f"{output.noise_estimate_grid=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.noise_estimate_grid,
                 dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
-                long_name="Range dependant noise floor (0-frequency gmf output)",
+                long_name="Range dependant noise floor ",
             ),
             f"{output.snr_grid=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.snr_grid,
