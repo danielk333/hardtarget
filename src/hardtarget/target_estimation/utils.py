@@ -36,6 +36,18 @@ def estimate_noise_floor(
     peak_threshold: float = 5.0,
     guard_cells: int = 3,
 ) -> float:
+    """
+    Filter out peaks and calculate background noise.
+
+    Args:
+        spectrum: spectrum array
+        peak_index: Index of peak in spectrum
+        peak_threshold: For a peak to be recognised as a true peak it must be spectrum
+                        median times peak_threshold big.
+        guard_cells: buffert around peak that is ignored when calculating the background noise.
+    Returns:
+        Noise floor.
+    """
 
     reference = np.median(spectrum)
     peak = spectrum[peak_index]
