@@ -234,9 +234,10 @@ class TargetEstimationProcess(
         num_cohints = all_vars.mf_responses.shape[0]
         coh_ints = np.arange(num_cohints)
 
-        # Substracting background level
+        # Calculate noise floor
         noise_floor = np.nanmedian(all_vars.noise_estimate, axis=0)
-        noise_floor = savgol_filter(noise_floor, 2000, 1, mode="nearest")
+        win_len = max(5, int(len(noise_floor) * 0.1))
+        noise_floor = savgol_filter(noise_floor, win_len, 1, mode="nearest")
 
         # Calculating signal to noise ratio
         snr_grid = noise.snr(all_vars.mf_responses, noise_floor)
