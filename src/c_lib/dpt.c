@@ -119,8 +119,6 @@ int fdpt(
             if (refine_acceleration) {
                 // do stuff
             } else if (refine_doppler) {
-                double pwr = 0;
-
                 array_acc_multiply(echo, echo_len, acc_phasors, phasor_i, dec_opt_signal);
 
                 doppler_frequencies[ind] = dtft_solve(
@@ -129,7 +127,7 @@ int fdpt(
                     sample_rate / (frequency_decimation * decimation),
                     fft_frequencies[v_ind_m],
                     fft_frequencies[v_ind_p],
-                    &pwr,
+                    &mf_response[ind],
                     &phases[ind]
                 );
             }

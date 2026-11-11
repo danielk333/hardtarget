@@ -78,7 +78,7 @@ def fast_dpt_np(
             if spec_peak > 0:
                 v_index_m = spec_peak - 1
             if cfg_params.refine_acceleration:
-                _, f_est, a_est, phi_est = dtft_solve_with_acceleration(
+                pwr, f_est, a_est, phi_est = dtft_solve_with_acceleration(
                     decoded_signal=pro_params.acceleration_phasors[dspec_peak] * echo,
                     sample_rate=exp_def.sample_rate
                     / (cfg_params.frequency_decimation * pro_params.decimation),
@@ -94,11 +94,12 @@ def fast_dpt_np(
                         pro_params.accelerations[dspec_peak + 1],
                     ),
                 )
+                mf_responses[index] = pwr
                 doppler_frequencies[index] = f_est
                 range_accelerations[index] = a_est
                 phases[index] = phi_est
             elif cfg_params.refine_doppler:
-                _, f_est, phi_est = dtft_solve(
+                pwr, f_est, phi_est = dtft_solve(
                     decoded_signal=pro_params.acceleration_phasors[dspec_peak] * echo,
                     sample_rate=exp_def.sample_rate
                     / (cfg_params.frequency_decimation * pro_params.decimation),
@@ -107,6 +108,7 @@ def fast_dpt_np(
                         pro_params.fft_frequencies[v_index_p],
                     ),
                 )
+                mf_responses[index] = pwr
                 doppler_frequencies[index] = f_est
                 phases[index] = phi_est
 

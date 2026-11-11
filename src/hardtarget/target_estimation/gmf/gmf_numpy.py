@@ -116,6 +116,7 @@ def fast_gmf_np(
                         pro_params.accelerations[a_index + 1],
                     ),
                 )
+                mf_responses[index] = pwr
                 doppler_frequencies[index] = f_est
                 range_accelerations[index] = a_est
                 phases[index] = phi_est
@@ -129,6 +130,7 @@ def fast_gmf_np(
                         pro_params.fft_frequencies[v_index_p],
                     ),
                 )
+                mf_responses[index] = pwr
                 doppler_frequencies[index] = f_est
                 phases[index] = phi_est
     return MFVariables(
