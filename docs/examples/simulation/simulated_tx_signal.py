@@ -71,8 +71,30 @@ axes[0].legend()
 axes[0].set_title(f"Simulated TX Signal, subresolution: {example_sub_resolution}")
 axes[1].set_xlim((tx_samples * 0.5, tx_samples * 0.5 + baud_length_usec / t_samp_usec * 1.5))
 axes[1].set_title("Window view")
-plt.show()
 
+tx = tx_signal_model(
+    code=code,
+    baud_length_usec=baud_length_usec,
+    t_samp_usec=t_samp_usec,
+    start_samp=tx_samples * 0.5,
+    ipp_samps=tx_samples * 10,
+    read_length=tx_samples * 2,
+    sub_resolution=20,
+    filt=fir_filter,
+    bandwidth=None,
+)
+fig, axes = plt.subplots(2, 1)
+for ind in range(tx.shape[1]):
+    axes[0].plot(np.real(tx[:, ind]), label=f"Sub step: {ind}")
+
+code_normalization = np.sqrt(np.real(np.sum(tx * np.conj(tx), axis=0)))
+axes[1].plot(np.arange(tx.shape[1]), code_normalization)
+axes[0].legend()
+axes[0].set_title(f"Simulated TX Signal, subresolution: {example_sub_resolution}")
+axes[1].set_title("Sub step")
+
+plt.show()
+# TODO: fix below
 """
 # We can also model the phase flip behaviour directly
 values, offsets = phase_flip_model(filt=fir_filter, sample_offset=2)
