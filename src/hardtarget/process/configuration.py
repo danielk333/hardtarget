@@ -178,10 +178,12 @@ def compute_process_params(
     # stand-alone example but someone needs to review our conventions _again_ to make sure this
     # makes sense and is consistent troughout the code and not a "two wrongs made an accidental
     # right" thing
+    #
+    # If not having +1 the default start at -1? Added temp fix
     _il0_rgs_min = tx_start_samp
     _il0_rgs_max = rx_end_samp - tx_pulse_samps
     _il0_min_range_gate = cfg_params.min_range_gate
-    _il0_min_range_gate += _il0_rgs_min
+    _il0_min_range_gate += _il0_rgs_min if cfg_params.max_range_gate >= 0 else _il0_rgs_min + 1
     _il0_max_range_gate = cfg_params.max_range_gate
     _il0_max_range_gate += _il0_rgs_min if cfg_params.max_range_gate >= 0 else _il0_rgs_max
 

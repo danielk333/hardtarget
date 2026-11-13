@@ -16,20 +16,25 @@ import pytest
 import radardef
 import scipy.constants
 from pyant.plotting import gain_heatmap
-from radardef.tools.mpi_tools import get_mpi
+from radardef.tools.mpi_tools import CommBar, get_mpi
 from radardef.types import BeamType, EiscatUHFLocation
-from spacecoords import interpolation, linalg, spherical
+from scipy import constants
+from spacecoords import frames, interpolation, linalg, spherical
 
 from hardtarget import load_analysed_data, target_estimation
 from hardtarget.analyse import echo_search
 from hardtarget.constants import TargetEstimationMethod
 from hardtarget.echo_search.types import EchoSearchCfgParams, EchoSearchOutArgs, EchoSearchProParams
 from hardtarget.plotting.echo_search_plot import plot_echo_search
+from hardtarget.process.utils import sample_interval_to_closest_ipp
+from hardtarget.target_estimation.dpt.dpt_process import DPTProcess
 from hardtarget.target_estimation.dpt.types import DPTCfgParams
+from hardtarget.target_estimation.gmf.gmf_process import GMFProcess
 from hardtarget.target_estimation.gmf.types import GMFCfgParams
 from hardtarget.target_estimation.trajectory_fitting import fit_trajectory
 from hardtarget.target_estimation.types import MFOutArgs
-from hardtarget.types import CfgParams, ExpDef, ProParams
+from hardtarget.types import Bounds, CfgParams, ExpDef, ProParams
+from hardtarget.utils.time_conversion import time_interval_to_sample_bound
 from tests.precision_orbit.utils import cdse
 from tests.precision_orbit.utils.dt_standard import str_to_dt
 
@@ -53,8 +58,8 @@ gmf_cfg = GMFCfgParams(
     n_ipp=1,
     ipp_offset=0,
     samp_offset=3,
-    min_range_gate=5500,
-    max_range_gate=6000,
+    min_range_gate=5500,  # 10000 sent 3A
+    max_range_gate=6000,  # 12000 sent 3A
     min_acceleration=0,
     max_acceleration=0,
     range_gate_step=1,
@@ -65,7 +70,6 @@ gmf_cfg = GMFCfgParams(
     acceleration_steps=1,
     refine_doppler=True,
     refine_acceleration=False,
-    # cache=True,
 )
 
 dpt_cfg = DPTCfgParams(
@@ -106,12 +110,13 @@ def test_verify_analysis_orbit_data(
     plot,
     data_params,
     params: tuple[TargetEstimationMethod, CfgParams],
-    snrdb_limit: float = 15.0,
+    snrdb_limit: float,
     include_xcorr=False,
+    true_snr=False,
     progress=False,
 ):
 
-    COPERNICUS_USR, COPERNICUS_PWD, MEASUREMENT, ORBIT, IMPL = data_params
+    SAT, COPERNICUS_USR, COPERNICUS_PWD, MEASUREMENT, ORBIT, IMPL = data_params
 
     method_lib, cfg = params
 
@@ -122,11 +127,15 @@ def test_verify_analysis_orbit_data(
     orb_file = orb_dir / "data.eof"
 
     # Time object is noticed in eiscat data
-    start_time = str_to_dt("2024-07-04T10:21:13.350")
-    end_time = str_to_dt("2024-07-04T10:21:21.000")
+    if SAT == "2B":
+        start_time = str_to_dt("2024-07-04T10:21:16.350")
+        end_time = str_to_dt("2024-07-04T10:21:21.000")
+    else:
+        start_time = str_to_dt("2024-12-09T15:29:57.000")
+        end_time = str_to_dt("2024-12-09T15:30:08.000")
 
     # get precision orbit data to interpolate
-    data_id = cdse.get_orbit_data_id(start_time, end_time)
+    data_id = cdse.get_orbit_data_id(SAT, start_time, end_time)
     if not orb_file.exists():
         access_token = cdse.generate_token(COPERNICUS_USR, COPERNICUS_PWD)
         cdse.download_orbit_data(
@@ -256,6 +265,85 @@ def test_verify_analysis_orbit_data(
     aligned_p_est = uw_p_est - uw_p_est[0]
     dp = np.abs(aligned_p_rel[inds] - aligned_p_est[inds])
 
+    # Calculate true SNR from the known range and range_rate
+    if true_snr:
+        if isinstance(cfg, GMFCfgParams):
+            process = GMFProcess(config=cfg, data=reader)
+        elif isinstance(cfg, DPTCfgParams):
+            process = DPTProcess(config=cfg, data=reader)
+        else:
+            return
+        # bounds
+        t_start_usec, t_end_usec = reader.epoch_bounds
+        epoch_usec = Bounds(int(t_start_usec), int(t_end_usec))
+
+        sample_bounds = time_interval_to_sample_bound(
+            start_time=start_time,
+            end_time=end_time,
+            time_bounds=(epoch_usec.start * 1e-6, epoch_usec.end * 1e-6),
+            sample_rate=exp_def.sample_rate,
+            relative_time=False,
+        )
+
+        sample_bounds = sample_interval_to_closest_ipp(
+            sample_bounds=sample_bounds, ipp_samps=exp_def.ipp_samps
+        )
+
+        sample_bounds = Bounds(sample_bounds.start + cfg.samp_offset, sample_bounds.end + cfg.samp_offset)
+
+        n_cohints = int((sample_bounds.end - sample_bounds.start) // (exp_def.ipp_samps * cfg.n_ipp))
+
+        if progress:
+            snr_prog = CommBar(tot=n_cohints, desc="True SNR estimation", multi_process_bar=False)
+        else:
+            snr_prog = None
+
+        expected_snr_db = np.zeros((n_cohints,))
+        for cohint in range(n_cohints):
+            tx, rx, ipp = process.get_data(
+                start_sample=sample_bounds.start + cohint * exp_def.ipp_samps * cfg.n_ipp,
+                read_length=exp_def.ipp_samps * cfg.n_ipp,
+                sub_resolution=cfg.range_gate_sub_resolution,
+            )
+
+            true_gate = r_rel[cohint] / constants.c * exp_def.sample_rate
+            true_range_index = int(true_gate) - cfg.min_range_gate - 1
+            true_template_index = int(
+                (true_gate - cfg.min_range_gate - 1 - true_range_index) * cfg.range_gate_sub_resolution
+            )
+            true_offset = true_template_index / cfg.range_gate_sub_resolution
+            sub_res_steps = np.linspace(0, 1, cfg.range_gate_sub_resolution, endpoint=False)
+            best_sub_res_ind = min(
+                range(len(sub_res_steps)), key=lambda i: abs(sub_res_steps[i] - true_offset)
+            )
+            best_tx = tx[:, best_sub_res_ind]
+            true_doppler = v_rel[cohint] * exp_def.radar_frequency * 1e6 / constants.c
+            shifted_model = np.conj(best_tx) * np.exp(
+                -1j
+                * 2
+                * constants.pi
+                * true_doppler
+                * np.arange(1, len(best_tx) + 1)
+                * exp_def.t_samp_usec
+                * 1e-6
+            )
+
+            decoded = shifted_model * rx[true_range_index : true_range_index + best_tx.size]
+            signal_power = np.abs(np.mean(decoded)) ** 2
+
+            noise_power_per_sample = np.var(decoded)
+            snr_per_sample = signal_power / noise_power_per_sample
+            snr_integrated = snr_per_sample * decoded.size
+            expected_snr_db[cohint] = 10.0 * np.log10(snr_integrated)
+
+            if snr_prog:
+                snr_prog.update(1)
+        if snr_prog:
+            snr_prog.close()
+
+    else:
+        expected_snr_db = None
+
     if plot:
         # --- Plot estimation vs real range/velocity ---
         fig, ax = plt.subplots(3, 2)
@@ -369,12 +457,34 @@ def test_verify_analysis_orbit_data(
         pointing_cart *= 4000e3
         fig = plt.figure(figsize=plt.figaspect(0.5))
         ax = fig.add_subplot(2, 2, 1, projection="3d")
+
+        # Plot the earth
+        r_earth = 6371e3
+        u = np.linspace(0, 2 * np.pi, 50)
+        v = np.linspace(0, np.pi, 50)
+        x_earth = r_earth * np.outer(np.cos(u), np.sin(v))
+        y_earth = r_earth * np.outer(np.sin(u), np.sin(v))
+        z_earth = r_earth * np.outer(np.ones(np.size(u)), np.cos(v))
+
+        ax.plot_surface(
+            x_earth,
+            y_earth,
+            z_earth,
+            color="deepskyblue",
+            alpha=0.25,
+            edgecolor="none",
+            zorder=0,
+        )
+
         ax.plot(pos[0, :], pos[1, :], pos[2, :], "-b")
         ax.plot(radar_station.ecef[0], radar_station.ecef[1], radar_station.ecef[2], ".g")
+        pointing_ecef = frames.enu_to_ecef(
+            lat=radar_station.lat, lon=radar_station.lon, enu=pointing_cart, degrees=True
+        )
         ax.plot(
-            [radar_station.ecef[0], radar_station.ecef[0] + pointing_cart[0]],
-            [radar_station.ecef[1], radar_station.ecef[1] + pointing_cart[1]],
-            [radar_station.ecef[2], radar_station.ecef[2] + pointing_cart[2]],
+            [radar_station.ecef[0], radar_station.ecef[0] + pointing_ecef[0]],
+            [radar_station.ecef[1], radar_station.ecef[1] + pointing_ecef[1]],
+            [radar_station.ecef[2], radar_station.ecef[2] + pointing_ecef[2]],
             "-r",
         )
 
@@ -422,6 +532,17 @@ def test_verify_analysis_orbit_data(
             color="b",
             label="Normalized Gain (from POD)",
         )
+
+        if expected_snr_db is not None:
+            ax.plot(
+                t_analysed,
+                expected_snr_db / np.nanmax(expected_snr_db),
+                marker=".",
+                ls="none",
+                color="m",
+                label="Normalized true potential SNR ",
+            )
+
         ax.set_xlabel("Time [s]")
         ax.set_ylabel("Gain and SNR [1]")
 
@@ -448,7 +569,7 @@ def test_verify_analysis_orbit_data(
             label="Positions detected",
         )
 
-        fig.suptitle(f"{method_lib=} vs SENTINEL-2B high precision orbit data")
+        fig.suptitle(f"{method_lib=} vs SENTINEL-{SAT} high precision orbit data")
 
         # fit data
         r_sigma = (r_rel[inds] - out.ranges[inds]) ** 2
@@ -543,20 +664,23 @@ if __name__ == "__main__":
     parser.add_argument("--plot", action="store_true")
     parser.add_argument("--usr")
     parser.add_argument("--pwd")
+    parser.add_argument("--sat", help="2B or 3A")
     parser.add_argument("--orbit-path")
     parser.add_argument("--radar-path")
     parser.add_argument("--impl", default="numpy")
     parser.add_argument("--progress", action="store_true")
     parser.add_argument("--simulated_tx", action="store_true")
-    parser.add_argument("--snr_db", default=20.0, type=float)
+    parser.add_argument("--snr_db", default=15.0, type=float)
     parser.add_argument("--include_xcorr", action="store_true")
+    parser.add_argument("--true_snr", action="store_true")
 
     args = parser.parse_args()
     test_verify_analysis_orbit_data(
         args.plot,
-        (args.usr, args.pwd, args.radar_path, args.orbit_path, args.impl),
+        (args.sat, args.usr, args.pwd, args.radar_path, args.orbit_path, args.impl),
         (TargetEstimationMethod.fgmf, gmf_cfg.copy(tx_signal_model=args.simulated_tx)),
         args.snr_db,
         args.include_xcorr,
+        args.true_snr,
         args.progress,
     )
