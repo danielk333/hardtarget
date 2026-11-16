@@ -632,7 +632,8 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
                 code_inds = (
                     np.arange(
                         (start_sample // self.exp_def.ipp_samps),
-                        (start_sample + read_length) // self.exp_def.ipp_samps,
+                        (start_sample + read_length + self.exp_def.ipp_samps - 1)
+                        // self.exp_def.ipp_samps,
                     )
                     % self.exp_def.code.shape[0]
                 )
