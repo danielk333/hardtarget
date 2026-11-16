@@ -53,10 +53,12 @@ def b414d15_gaus(
 
     # --- FIR Decimation filter ---
 
-    norm_taps = np.array(taps[:f_taps]) / 0x7FFFF
+    # F_TAPS is the last tap index, TAP contains only the symmetric half.
+    norm_taps = np.array(taps[: (f_taps + 2) // 2]) / 0x7FFFF
 
     if f_esym:
-        h_fir = np.concatenate((norm_taps, norm_taps[::-1]))
+        reflected = norm_taps[-2::-1] if (f_taps + 1) % 2 else norm_taps[::-1]
+        h_fir = np.concatenate((norm_taps, reflected))
     else:
         h_fir = np.concatenate((norm_taps, -norm_taps[::-1]))
 
@@ -240,6 +242,9 @@ def read_fir(firpar_file: str | Path) -> tuple[npt.NDArray[np.float64], int, int
     if values["F_ESYM"] == 1:
         reflected = taps[::-1] if f_taps % 2 == 0 else taps[-2::-1]
     elif values["F_ESYM"] == 0:
+        # I dont think this branch is ever used, but this does not model the hardwares
+        # odd symmetry: looking at the HSP43220 datasheet, F_ESYM=0 selects "subtraction".
+        # but it was like this in the matlab code
         reflected = taps[-2::-1]
     else:
         raise ValueError("'F_ESYM' must be 0 or 1")
