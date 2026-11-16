@@ -173,17 +173,11 @@ def compute_process_params(
 
     # ---- Range gates ----
 
-    # Sample index in ipp
-    # TODO: i removed the +1 at _il0_rgs_min, because thats how i got range to line up in the
-    # stand-alone example but someone needs to review our conventions _again_ to make sure this
-    # makes sense and is consistent troughout the code and not a "two wrongs made an accidental
-    # right" thing
-    #
-    # If not having +1 the default start at -1? Added temp fix
+    # zero range gate means zero sample delay relative to TX start
     _il0_rgs_min = tx_start_samp
     _il0_rgs_max = rx_end_samp - tx_pulse_samps
     _il0_min_range_gate = cfg_params.min_range_gate
-    _il0_min_range_gate += _il0_rgs_min if cfg_params.max_range_gate >= 0 else _il0_rgs_min + 1
+    _il0_min_range_gate += _il0_rgs_min
     _il0_max_range_gate = cfg_params.max_range_gate
     _il0_max_range_gate += _il0_rgs_min if cfg_params.max_range_gate >= 0 else _il0_rgs_max
 
@@ -204,7 +198,7 @@ def compute_process_params(
     else:
         decimation = 1
 
-    rel_rgs = (range_gates - cfg_params.min_range_gate)[::decimation] // decimation
+    rel_rgs = (range_gates - range_gates[0])[::decimation] // decimation
 
     # --- Signal stencils ----
     for k in range(cfg_params.n_ipp):
@@ -233,22 +227,13 @@ def compute_process_params(
 def get_ilx_windows(
     exp_def: ExpDef, cfg_params: CfgParams, pro_params: ProParams
 ) -> tuple[npt.NDArray, npt.NDArray, npt.NDArray]:
-    rx_end_samp = int(exp_def.t_rx_end_usec / exp_def.t_samp_usec)
     tx_start_samp = int(exp_def.t_tx_start_usec / exp_def.t_samp_usec)
     tx_end_samp = int(exp_def.t_tx_end_usec / exp_def.t_samp_usec)
 
     _tx_pulse_samps = tx_end_samp - tx_start_samp
 
-    # range gates are relative to tx start + 1
-    # TODO: this is one of the parts of not handling partial codes
-    _il0_rgs_min = tx_start_samp + 1
-    _il0_rgs_max = rx_end_samp - _tx_pulse_samps
-    _il0_max_range_gate = cfg_params.max_range_gate
-    _il0_max_range_gate += _il0_rgs_min if cfg_params.max_range_gate >= 0 else _il0_rgs_max
-    _il0_min_range_gate = cfg_params.min_range_gate
-    _il0_min_range_gate += _il0_rgs_min
-
-    il0_rgs = np.arange(_il0_min_range_gate, _il0_max_range_gate, cfg_params.range_gate_step, dtype=np.int32)
+    # Use the same resolved range gates as the RX stencil, including defaults.
+    il0_rgs = tx_start_samp + pro_params.range_gates
 
     _il0_rx_stencil_indices = np.argwhere(pro_params.rx_stencil).flatten()
 
