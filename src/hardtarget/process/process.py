@@ -645,10 +645,11 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
             else:
                 code = tuple(self.exp_def.code)
 
-            tx_start_samp = (
+            # Express the pulse start relative to this read's actual origin as
+            # samp_offset has already been included in start_sample by analyse
+            # TODO: verify this
+            tx_start_samp = int(self.exp_def.t_tx_start_usec / self.exp_def.t_samp_usec) - (
                 start_sample % self.exp_def.ipp_samps
-                - self.cfg_params.samp_offset
-                + int(self.exp_def.t_tx_start_usec / self.exp_def.t_samp_usec)
             )
 
             tx = self.tx_signal_model(
