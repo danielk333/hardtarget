@@ -3,14 +3,13 @@ trough the more advanced simulate signal system. This can show more detailed err
 range and doppler labeling (i.e. which RX index actually correspond to what range) or faulty TX
 signal "decoding".
 
-TODO: also test noise power estimation and SNR calculation trough this system.
-
 Some assumptions:
 - The simple model "freezes" envelope delay and puts motion just in carrier Doppler.
 - Receiver-delay tests use stationary targets so filter response to Doppler cannot be confused with timing errors.
 - All synthetic echoes apply Doppler before the receiver filter and decimator.
-- TX and RX have the same IQ convention and clock, with no noise, or other delays.
-- Away-positive velocity doppler convention
+- TX and RX have the same IQ convention and clock, with no additional delays.
+- Signals are noiseless except in the Gaussian noise/power tests.
+- Away-positive velocity doppler convention.
 """
 
 from dataclasses import replace
@@ -26,6 +25,7 @@ from hardtarget.constants import Impl, ReceiverChainModel
 from hardtarget.data_simulation.receiver_chain import get_reciver_chain
 from hardtarget.target_estimation.gmf.gmf_process import GMFProcess
 from hardtarget.target_estimation.gmf.types import GMFCfgParams
+from hardtarget.target_estimation.types import MFOutArgs
 
 # Shared inputs, timing counts refer to recorded (decimated) samples.
 CODE = np.array([1, -1, 1, 1, -1, -1, 1, -1, 1, -1])  # TODO: use radardef code generator when merged
@@ -46,6 +46,7 @@ RECEIVERS = [
     ReceiverChainModel.mu2004,
     ReceiverChainModel.triangular_fir,
 ]
+NOISE_IPPS = 128
 
 
 def _experiment(receiver_model: ReceiverChainModel = ReceiverChainModel.none) -> ExpDef:
@@ -142,6 +143,83 @@ def _estimate(process: GMFProcess, first_sample: int = 0) -> tuple[float, float,
     out = process.analyse_ipps(first_sample)
     peak = np.argmax(out.mf_responses)
     return (process.pro_params.ranges[peak], out.doppler_frequencies[peak], out.phases[peak])
+
+
+def _gaussian_recovery(implementation: Impl, modeled_tx: bool, amplitude: float, sigma: float) -> MFOutArgs:
+    """Process independent noisy echoes, with an exact TX reference and known range"""
+    exp = _experiment()
+    pulse_samples = CODE.size * SAMPLES_PER_BAUD
+    # the stationary echo lies exactly on a range gate and doppler bin. To test snr/noise we
+    # only process one range
+    cfg = _config(exp, PROPAGATION_SAMPLES).copy(
+        min_range_gate=PROPAGATION_SAMPLES,
+        max_range_gate=PROPAGATION_SAMPLES + 1,
+        tx_signal_model=modeled_tx,
+        refine_doppler=False,
+    )
+    tx, unit_recorded = _recording(exp, PROPAGATION_SAMPLES, n_ipp=NOISE_IPPS)
+    rng = np.random.default_rng(20240704)
+    noise = sigma * (rng.standard_normal(tx.size) + 1j * rng.standard_normal(tx.size))
+    recorded = tx + amplitude * (unit_recorded - tx) + noise
+    # noise only in the RX channel, we assume no noise in the observed TX
+    for ipp in range(NOISE_IPPS):
+        first = ipp * exp.ipp_samps + TX_START_SAMPLES
+        recorded[first : first + pulse_samples] = tx[first : first + pulse_samples]
+
+    process = _process(implementation, exp, cfg, recorded)
+    # have to mock this for `generate_output`
+    process.data.pointing = lambda sample: SimpleNamespace(azimuth=0.0, elevation=90.0)
+    results = process.stack_vars([process.analyse_ipps(ipp * exp.ipp_samps) for ipp in range(NOISE_IPPS)])
+    # using generate_output also tests noise pooling and such
+    return process.generate_output(results, 0, exp, cfg, process.pro_params)
+
+
+@pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
+@pytest.mark.parametrize("modeled_tx", [False, True], ids=["observed_tx", "modeled_tx"])
+@pytest.mark.parametrize("sigma", [0.1, 0.2])
+def test_gaussian_noise_power(implementation: Impl, modeled_tx: bool, sigma: float) -> None:
+    # sigma is the standard deviation of EACH quadrature (units: ADC-normalized volts usually)
+    expected_noise_power = 2 * sigma**2
+    pulse_samples = CODE.size * SAMPLES_PER_BAUD
+
+    # conservative tolerance based on number of input samples
+    noise_rtol = 8 / np.sqrt(NOISE_IPPS * pulse_samples)
+
+    out = _gaussian_recovery(implementation, modeled_tx, amplitude=0.0, sigma=sigma)
+    assert np.mean(out.noise_estimate_grid) == pytest.approx(expected_noise_power, rel=noise_rtol)
+
+
+@pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
+@pytest.mark.parametrize("modeled_tx", [False, True], ids=["observed_tx", "modeled_tx"])
+@pytest.mark.parametrize("amplitude, sigma", [(1.0, 0.1), (2.0, 0.1), (1.0, 0.2)])
+def test_gaussian_echo_power_recovery(
+    implementation: Impl, modeled_tx: bool, amplitude: float, sigma: float
+) -> None:
+    pulse_samples = CODE.size * SAMPLES_PER_BAUD
+    expected_noise_power = 2 * sigma**2
+    # coherent signal energy sums over the signal samples while white-noise variance is the same,
+    # i.e.: P_obs = N*A**2 + 2*sigma**2
+    expected_signal_power = pulse_samples * amplitude**2
+    expected_snr = expected_signal_power / expected_noise_power
+    noise_rtol = 8 / np.sqrt(NOISE_IPPS * pulse_samples)
+
+    # Variance of |s+n|**2 for circular Gaussian complex noise, divided by sample size
+    power_sem = np.sqrt(
+        (expected_noise_power**2 + 2 * expected_noise_power * expected_signal_power) / NOISE_IPPS
+    )
+    amplitude_atol = 6 * power_sem / (2 * pulse_samples * amplitude)
+    snr_rtol = noise_rtol + 6 * power_sem / expected_signal_power
+
+    out = _gaussian_recovery(implementation, modeled_tx, amplitude, sigma)
+    assert np.mean(out.noise_estimate_grid) == pytest.approx(expected_noise_power, rel=noise_rtol)
+
+    # use the KNOWN injected noise power so a noise-estimator error cannot
+    # compensate an incorrect signal normalization
+    recovered_signal_power = np.mean(out.mf_response) - expected_noise_power
+    recovered_amplitude = np.sqrt(recovered_signal_power / pulse_samples)
+    assert recovered_amplitude == pytest.approx(amplitude, abs=amplitude_atol)
+
+    assert np.mean(out.snr) == pytest.approx(expected_snr, rel=snr_rtol)
 
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
