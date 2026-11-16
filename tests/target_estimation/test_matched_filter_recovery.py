@@ -416,20 +416,33 @@ def test_receiver_delay_range_recovery(
 
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
+@pytest.mark.parametrize("modeled_tx", [False, True], ids=["observed_tx", "modeled_tx"])
+@pytest.mark.parametrize("frequency_decimation", [1, 2])
+@pytest.mark.parametrize("refine_doppler", [False, True])
 @pytest.mark.parametrize(
     "n_ipp, read_offset, range_step",
     [(1, 3, 1), (3, 0, 1), (1, 0, 3), (3, 0, 3), (3, 3, 3)],
 )
 def test_read_origin_stepped_gates_and_ipp_gaps(
-    implementation: Impl, n_ipp: int, read_offset: int, range_step: int
+    implementation: Impl,
+    modeled_tx: bool,
+    frequency_decimation: int,
+    refine_doppler: bool,
+    n_ipp: int,
+    read_offset: int,
+    range_step: int,
 ) -> None:
     exp = _experiment()
-    doppler_hz = 2.25 * exp.sample_rate / exp.ipp_samps  # Deliberately in-between FFT bins
+    # Refined estimates can use an off-bin true value, coarse estimates use an exact FFT bin
+    doppler_hz = (2.25 if refine_doppler else 5) * exp.sample_rate / exp.ipp_samps
 
     search_steps = int(np.ceil(SAMPLES_PER_BAUD / range_step))
     cfg = _config(exp, PROPAGATION_SAMPLES).copy(
         n_ipp=n_ipp,
         samp_offset=read_offset,
+        tx_signal_model=modeled_tx,
+        frequency_decimation=frequency_decimation,
+        refine_doppler=refine_doppler,
         range_gate_step=range_step,
         min_range_gate=PROPAGATION_SAMPLES - search_steps * range_step,
         max_range_gate=PROPAGATION_SAMPLES + search_steps * range_step + 1,
@@ -444,6 +457,10 @@ def test_read_origin_stepped_gates_and_ipp_gaps(
         frequency_hz - doppler_hz,
         np.angle(np.exp(1j * (phase_rad - expected_phase))),
     )
-    assert abs(residuals[0]) < RANGE_ATOL_M, f"Range, Doppler, phase residuals: {residuals}"
-    assert abs(residuals[1]) < DOPPLER_ATOL_HZ, f"Range, Doppler, phase residuals: {residuals}"
-    assert abs(residuals[2]) < PHASE_ATOL_RAD, f"Range, Doppler, phase residuals: {residuals}"
+    errors = {
+        "range": (residuals[0], RANGE_ATOL_M),
+        "doppler": (residuals[1], DOPPLER_ATOL_HZ),
+        "phase": (residuals[2], PHASE_ATOL_RAD),
+    }
+    for parameter, (error, tolerance) in errors.items():
+        assert abs(error) < tolerance, f"{parameter} residual: {error}"

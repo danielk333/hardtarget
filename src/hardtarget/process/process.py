@@ -188,7 +188,12 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
         self.output_dir = Path(output_dir).resolve() if output_dir is not None else None
         self.store_mode = "w"
         self.store_params = True
-        self.conjugated_tx: bool | None = None
+        # TODO: disable automatic TX conjugation detection: this is probably the wrong thing to do
+        # as it could be interpreted as a random pi shift, and rather we should have this as a
+        # config option? we anyway care about phase differences between pulses and that would be un
+        # affected but this is mostly for if we start doing stuff with the observed tx and put that
+        # into our tx model
+        self.conjugated_tx: bool | None = False
 
         self.kwargs = kwargs
         self.__post_init__()
