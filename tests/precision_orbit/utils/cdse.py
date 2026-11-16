@@ -66,7 +66,7 @@ def get_orbit_data_id(satellite: str, dt_start: dt.datetime, dt_end: dt.datetime
         collection = "SENTINEL-3"
         object = "S3A"
     else:
-        raise ValueError("No satellite specified")
+        raise ValueError(f"Unsupported satellite {satellite}")
 
     # orbit data files are 24h long, with start at 22:59-23:59, so for any input we take back the search one day
     data = search_for_sentinel_data(dt_start - dt.timedelta(days=1), dt_end, collection, object, "AUX_POEORB")

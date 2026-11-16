@@ -788,7 +788,7 @@ if __name__ == "__main__":
     parser.add_argument("--plot", action="store_true")
     parser.add_argument("--usr")
     parser.add_argument("--pwd")
-    parser.add_argument("--sat", help="2B or 3A")
+    parser.add_argument("--sat", choices=("2B", "3A"), required=True, help="Satellite for the recorded event")
     parser.add_argument("--orbit-path")
     parser.add_argument("--radar-path")
     parser.add_argument("--impl", default="numpy")
