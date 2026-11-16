@@ -44,16 +44,19 @@ def fast_gmf_np(
     )
 
     for ri, rg in enumerate(pro_params.rel_rgs):
+        full_indices = pro_params.il0_rx_window_indices + rg
+        full_sample_rate = exp_def.sample_rate / pro_params.decimation
+        full_times = full_indices / full_sample_rate
         for sub_res in range(cfg_params.range_gate_sub_resolution):
             drg = int(rg // cfg_params.frequency_decimation)
+            fft_indices = pro_params.il0_dec_rx_window_indices + drg
             zr = rx[pro_params.il1_rx_window_indices + rg]
             # TODO: the rx-tx block size should probably have a padding option? like +-1 for the
             # super resolution stuff, currently not done, needs more investigation if needed
 
             # Matched filter output, stacked IPPs, bandwidth-reduced (boxcar filter), decimate
-            echo = np.sum(
-                (zr * np.conj(tx[:, sub_res])).reshape(-1, cfg_params.frequency_decimation), axis=-1
-            )
+            decoded_signal = zr * np.conj(tx[:, sub_res])
+            echo = np.sum(decoded_signal.reshape(-1, cfg_params.frequency_decimation), axis=-1)
             dec_signal = np.zeros((pro_params.decimated_read_length,), dtype=np.complex64)
             # zero-frequency (DC) is used to get range-dependent noise floor
             index = sub_res + ri * cfg_params.range_gate_sub_resolution
@@ -61,7 +64,7 @@ def fast_gmf_np(
             v_index = -1
             best_spectrum = None
             for ai in range(n_acc):
-                dec_signal[pro_params.il0_dec_rx_window_indices + drg] = (
+                dec_signal[fft_indices] = (
                     pro_params.fgmf_acceleration_phasors[ai] * echo
                 )
                 ft = fft.fftshift(fft.fft(dec_signal))
@@ -69,7 +72,8 @@ def fast_gmf_np(
                 mi = np.argmax(ft2)
                 pwr, f_est, phi_est = ft2[mi], pro_params.fft_frequencies[mi], np.angle(ft[mi])
 
-                if pwr > mf_responses[index]:
+                # always trigger first iteration as this is a running "max"
+                if ai == 0 or pwr > mf_responses[index]:
                     mf_responses[index] = pwr
                     # TODO: the convention should be that these are signal specific numbers, i.e.
                     # doppler frequency and cycle acceleration (i.e. cycle/s and cycle/s^2), not
@@ -99,6 +103,9 @@ def fast_gmf_np(
             v_index_m = v_index
             if v_index > 0:
                 v_index_m = v_index - 1
+            full_decoded_signal = decoded_signal * np.exp(
+                -1j * np.pi * pro_params.accelerations[a_index] * full_times**2 / exp_def.wavelength
+            )
             if cfg_params.refine_acceleration:
                 pwr, f_est, a_est, phi_est = dtft_solve_with_acceleration(
                     decoded_signal=pro_params.fgmf_acceleration_phasors[a_index] * echo,
@@ -121,18 +128,27 @@ def fast_gmf_np(
                 range_accelerations[index] = a_est
                 phases[index] = phi_est
             elif cfg_params.refine_doppler:
+                # Refine using the original samples, not the decimated version for fast FFT
                 pwr, f_est, phi_est = dtft_solve(
-                    decoded_signal=pro_params.fgmf_acceleration_phasors[a_index] * echo,
-                    sample_rate=exp_def.sample_rate
-                    / (cfg_params.frequency_decimation * pro_params.decimation),
+                    decoded_signal=full_decoded_signal,
+                    sample_rate=full_sample_rate,
                     freq_bracket=(
                         pro_params.fft_frequencies[v_index_m],
                         pro_params.fft_frequencies[v_index_p],
                     ),
+                    sample_indices=full_indices,
                 )
                 mf_responses[index] = pwr
                 doppler_frequencies[index] = f_est
                 phases[index] = phi_est
+            else:
+                # Evaluate phase at the selected FFT frequency using the actual
+                # sample times, including IPP gaps
+                phases[index] = np.angle(
+                    np.sum(
+                        full_decoded_signal * np.exp(-2j * np.pi * doppler_frequencies[index] * full_times)
+                    )
+                )
     return MFVariables(
         mf_responses=mf_responses,
         noise_estimate=noise_estimate,

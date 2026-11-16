@@ -103,16 +103,20 @@ class TargetEstimationProcess(
             pro_params.read_length / (cfg_params.frequency_decimation * pro_params.decimation)
         ).astype(np.int64)
 
-        full_res_rgs = np.arange(
-            pro_params.range_gates[0],
-            pro_params.range_gates[-1] + cfg_params.range_gate_step,
-            cfg_params.range_gate_step / cfg_params.range_gate_sub_resolution,
-            dtype=np.float64,
-        )
+        coarse_range_gates = pro_params.range_gates[:: pro_params.decimation]
+        subdivisions = cfg_params.range_gate_sub_resolution
+        fractional_sample_offsets = np.arange(subdivisions) / subdivisions
 
-        full_res_rgs_dec = (full_res_rgs + 1)[:: pro_params.decimation] / pro_params.decimation
-        sample_rate_dec = exp_def.sample_rate / pro_params.decimation
-        ranges = range_gate_to_range(full_res_rgs_dec, sample_rate_dec).astype(np.float64)  # m
+        # Expand each coarse gate in template order. Fractional offsets cover
+        # one recorded sample, regardless of the step between coarse gates (which makes it a bit
+        # useless to combine sub_resolution with range_gate_step > 1).
+        # TODO: should this even be an allowed configuration? probably? but warning cus its useless?
+        range_gate_samples = []
+        for range_gate in coarse_range_gates:
+            for sample_offset in fractional_sample_offsets:
+                range_gate_samples.append(range_gate + sample_offset)
+        full_res_rgs = np.array(range_gate_samples, dtype=np.float64)
+        ranges = range_gate_to_range(full_res_rgs, exp_def.sample_rate).astype(np.float64)  # m
 
         assert np.all(pro_params.range_gates >= 0), "Computed range gates not compatible with stencils"
 
@@ -143,13 +147,6 @@ class TargetEstimationProcess(
             "Pulse samples should be divisible by decimation to avoid edge effects\n"
             f"tx_pulse_samps / frequency_decimation = {_tx_pulse_samps}/{cfg_params.frequency_decimation} ="
             f"{_tx_pulse_samps / cfg_params.frequency_decimation}"
-        )
-        # TODO: this can be avoided by padding the stencil and having a second 0-stencil
-        # TODO: better assert messages if keep
-        assert len(ranges) % cfg_params.frequency_decimation == 0, (
-            "range-gate interval not compatible with decimation: "
-            f"{len(ranges)} % {cfg_params.frequency_decimation} = "
-            f"{len(ranges) % cfg_params.frequency_decimation}"
         )
         assert exp_def.ipp_samps % cfg_params.frequency_decimation == 0, (
             "ipp-samples length not compatible with decimation: "

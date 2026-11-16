@@ -63,8 +63,13 @@ def dtft_solve(
     decoded_signal: npt.NDArray[np.complexfloating],
     sample_rate: float | int,
     freq_bracket: tuple[float, float],
+    sample_indices: npt.NDArray[np.integer] | None = None,
 ) -> tuple[float, float, float]:
-    """TODO docstring, using the brent method
+    """Refine Doppler within the selected FFT peaks frequency bounds.
+
+    sample_indices indicate decoded samples relative to the read origin, including
+    gaps between pulses. The returned phase is therefor referenced to that origin
+
     NOTE: this is also the baysian MAP - see [^1]
 
     [^1]: Markkanen, J., Nygren, T., Markkanen, M., 2013.
@@ -72,14 +77,18 @@ def dtft_solve(
         in: Proc. 6th European Conference on Space Debris, ESA, Darmstadt, Germany.
 
     """
-    t = np.arange(len(decoded_signal)) / sample_rate
+    indices = np.arange(len(decoded_signal)) if sample_indices is None else sample_indices
+    t = indices / sample_rate
 
     def fun(x: float) -> float:
 
         dtft_fractors = np.exp(-1j * 2 * np.pi * x * t)
         return -(np.abs(np.sum(dtft_fractors * decoded_signal)) ** 2)
 
-    res = optimize.minimize_scalar(fun, bracket=freq_bracket, method="brent")
+    # use bounded to prevent expansion into anoter doppler lobe
+    res = optimize.minimize_scalar(
+        fun, bounds=freq_bracket, method="bounded", options={"xatol": 1e-8}
+    )
 
     dtft_fractors = np.exp(-1j * 2 * np.pi * res.x * t)
     phi = np.angle(np.sum(dtft_fractors * decoded_signal))
