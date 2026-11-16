@@ -28,6 +28,9 @@ code = np.array(
 
 t_samp_usec = 6
 baud_length_usec = 12
+
+# MUs 6 us receiver model uses a six-stage CIC decimating by 30, followed
+# by a four-tap boxcar decimating by 4 (20 MHz input, total decimation 120).
 fir_filter = ReceiverChainModel.mu2004
 tx_samples = len(code) * int(baud_length_usec / t_samp_usec)
 tx = tx_signal_model(

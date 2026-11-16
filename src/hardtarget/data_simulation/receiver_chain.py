@@ -95,37 +95,26 @@ def mu_radar_filter_post_2004(
     x: npt.NDArray[np.complexfloating],
 ) -> npt.NDArray[np.complexfloating]:
     """
-    Model MUR chain accoring to [^1]
-    IF samples at complex baseband -> CIC decimation -> 16-tap FIR compensation.
+    Model the MU receiver for the 6 us sampling mode, with unity DC gain.
+
+    Complex baseband -> six-stage CIC, decimation 30 -> four-tap boxcar, decimation 4. Mitsubishi
+    engineers gave us the CIC order, CIC decimation and FIR coefficients = [1, 1, 1, 1]. But this
+    does not line up with 20 MHz ADC in [^1]. So im assuming the FIR decimation is 4 (total
+    decimation 120), assuming the phase detector preserves the ADC rate. The four-tap FIR also
+    deviates from the generic 16-tap description in the paper. Here both stages are normalized to
+    preserve DC amplitude.
 
     [^1]: Hassenpflug, G., Yamamoto, M., Luce, H., Fukao, S., 2008.
         Description and demonstration of the new Middle and Upper atmosphere Radar imaging system: 1-D, 2-D, and 3-D imaging of troposphere and stratosphere.
         Radio Sci. 43, RS2013. https://doi.org/10.1029/2006RS003603
 
     """
-    #TODO: tried this which better fits the paper... maybe??? still needs to be checked by someone
-    # who knows the MU chain hardware
-    cic_decimation = 15
-    fir_decimation = 8
-    cic_stages = 10
+    cic_decimation = 30
+    fir_decimation = 4
+    cic_stages = 6
     y_cic = cic_decimate(x, decimation=cic_decimation, combs=cic_stages)
 
-    passband = np.linspace(0.0, 0.20, 9)
-    omega = np.pi * passband
-    cic_gain = np.ones_like(passband)
-    cic_gain[1:] = (
-        np.sin(omega[1:] / 2)
-        / (cic_decimation * np.sin(omega[1:] / (2 * cic_decimation)))
-    ) ** cic_stages
-    frequencies = np.concatenate((passband, [0.25, 1.0]))
-    desired_gain = np.concatenate((1.0 / cic_gain, [0.0, 0.0]))
-    fir_taps = sc_signal.firwin2(  # type: ignore[attr-defined]
-        numtaps=16,
-        freq=frequencies,
-        gain=desired_gain,
-        window="hamming",
-    )
-    fir_taps /= fir_taps.sum()
+    fir_taps = boxcar(4, normalize=True)
     y_out = sc_signal.lfilter(fir_taps, [1.0], y_cic)  # type: ignore[attr-defined]
     y_out = y_out[::fir_decimation]
 
@@ -155,7 +144,10 @@ B414d15Filter = DigitalReceiverChain(
     decimation=15,  # (h_drate+1)*(f_drate+1)
 )
 
-# TODO: I dont know what the delay is but it looks like 2?
+# The causal group delay is (6 * (30 - 1) + 30 * (4 - 1)) / 2 = 132
+# input samples, or 1.1 output samples. TODO: the legacy delay=2 below is not
+# this physical delay. Separate integer padding from fractional timing shifts
+# in the TX models before representing the group delay here accurately.
 MuPost2004Filter = DigitalReceiverChain(model=mu_radar_filter_post_2004, delay=2, decimation=120)
 
 
