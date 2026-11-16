@@ -140,7 +140,7 @@ def simulate_drf(
         tx_wave = waveform_generator(
             n_tx_samps=n_tx_samps,
             sample_rate=exp_def.sample_rate,
-            baud_length_sec=exp_def.baud_length_usec,
+            baud_length_sec=exp_def.baud_length_usec * 1e-6,
             code=code[pid % codes],
             dtype=dtype,
         )
@@ -151,7 +151,7 @@ def simulate_drf(
             signal[tx_select] += tx_amp0 * tx_wave
 
         s0 = samp0 + tx_start_samp
-        s1 = s0 + n_tx_samps / sample_rate
+        s1 = s0 + n_tx_samps
         t0 = s0 / sample_rate
         if s0 >= samp_sig_t0 and s1 <= samp_sig_t1:
             r0 = range_function(np.array([t0], dtype=np.float64))[0]
