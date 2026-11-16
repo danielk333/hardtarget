@@ -3,7 +3,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from hardtarget.data_simulation.receiver_chain import get_impresp, read_fir
+from hardtarget.data_simulation.receiver_chain import (
+    get_impresp,
+    read_fir,
+    triangular_fir_chain,
+)
 
 FIR_CONTENT = """\
 FIRPAR_VS 0.1
@@ -37,3 +41,26 @@ def test_get_impresp(fir_file: Path) -> None:
     assert taps.size == 31
     assert taps.sum() == pytest.approx(1.0)
     np.testing.assert_allclose(taps, taps[::-1])
+
+
+
+@pytest.mark.parametrize("decimation", [3, 15, 120])
+def test_triangular_fir_chain(decimation: int) -> None:
+    receiver = triangular_fir_chain(decimation)
+    amplitude = 1 + 2j
+    # shift an impulse by an integer number of input samples
+    # the known triangular response then shares it linearly across two output bins
+    for input_samp_offset in range(decimation):
+        waveform = np.zeros(8 * decimation, dtype=np.complex128)
+        waveform[2 * decimation + input_samp_offset] = amplitude
+        fraction = input_samp_offset / decimation
+        expected = np.zeros(8, dtype=np.complex128)
+        expected[3] = amplitude * (1 - fraction) / decimation
+        expected[4] = amplitude * fraction / decimation
+        np.testing.assert_allclose(receiver.model(waveform), expected, atol=1e-15)
+
+    constant = np.full(8 * decimation, amplitude)
+    np.testing.assert_allclose(receiver.model(constant)[2:], amplitude, atol=1e-14)
+    # sanity check
+    assert receiver.decimation == decimation
+    assert receiver.delay == 1

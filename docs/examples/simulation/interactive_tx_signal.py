@@ -32,21 +32,25 @@ barker13 = np.array(
 signal_decimation = {
     ReceiverChainModel.b414d15_gaus: 15,
     ReceiverChainModel.mu2004: 120,
+    ReceiverChainModel.triangular_fir: 15,
     ReceiverChainModel.none: 1,
 }
 sample_time_usec = {
     ReceiverChainModel.b414d15_gaus: 1,
     ReceiverChainModel.mu2004: 6,
+    ReceiverChainModel.triangular_fir: 1,
     ReceiverChainModel.none: 6,
 }
 baud_lengths_usec = {
     ReceiverChainModel.b414d15_gaus: 30,
     ReceiverChainModel.mu2004: 12,
+    ReceiverChainModel.triangular_fir: 30,
     ReceiverChainModel.none: 12,
 }
 codes = {
     ReceiverChainModel.b414d15_gaus: load_radar_code("leo_bpark")[0, :],
     ReceiverChainModel.mu2004: barker13,
+    ReceiverChainModel.triangular_fir: barker13,
     ReceiverChainModel.none: barker13,
 }
 

@@ -16,6 +16,7 @@ class ReceiverChainModel(StrEnum):
 
     b414d15_gaus = "b414d15_gaus"
     mu2004 = "mu2004"
+    triangular_fir = "triangular_fir"
     none = "none"
 
 

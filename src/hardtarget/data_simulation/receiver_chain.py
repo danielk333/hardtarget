@@ -136,6 +136,26 @@ class DigitalReceiverChain:
     decimation: int = 1
 
 
+def triangular_fir_chain(decimation: int = 15) -> DigitalReceiverChain:
+    """Filter input samples with a triangular FIR, then decimate.
+
+    We can call this a linear interpolation kernel with group delay exactly one output sample.
+    """
+    if decimation < 1:
+        raise ValueError("decimation must be >= 1")
+    indices = np.arange(2 * decimation + 1)
+    taps = (decimation - np.abs(indices - decimation)) / decimation**2
+
+    def model(x: npt.NDArray[np.complexfloating]) -> npt.NDArray[np.complexfloating]:
+        filtered = sc_signal.lfilter(taps, [1.0], x)  # type: ignore[attr-defined]
+        return filtered[::decimation]
+
+    return DigitalReceiverChain(model=model, delay=1, decimation=decimation)
+
+
+TriangularFIRFilter = triangular_fir_chain()
+
+
 B414d15Filter = DigitalReceiverChain(
     model=lambda x: b414d15_gaus(
         x, h_stages=5, h_drate=4, f_taps=2, f_esym=1, f_drate=2, taps=[0x29F17, 0x53E2D]
@@ -156,6 +176,8 @@ def get_reciver_chain(model: ReceiverChainModel | str) -> DigitalReceiverChain:
         filt = B414d15Filter
     elif model == ReceiverChainModel.mu2004:
         filt = MuPost2004Filter
+    elif model == ReceiverChainModel.triangular_fir:
+        filt = TriangularFIRFilter
     elif model == ReceiverChainModel.none:
         filt = DigitalReceiverChain()
     else:
