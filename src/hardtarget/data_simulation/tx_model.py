@@ -67,7 +67,9 @@ def tx_modulation_model(
         fill_value=0,
     )
 
-    super_sample = np.arange(tx_signal.size) - filt.delay
+    # recorded TX already includes the causal receiver delay,
+    # so we _dont_ offset here with the receiver chain `.delay`
+    super_sample = np.arange(tx_signal.size)
 
     for ind in range(len(offsets)):
         x = fun(super_sample - offsets[ind])
@@ -207,8 +209,8 @@ def tx_signal_model(
             baud_length_usec=baud_length_usec,
             t_samp_usec=t_samp_usec / filt.decimation,
             ipp_t_usec=ipp_t_usec,
-            signal_length=int((read_length + filt.delay) * filt.decimation),
-            start_samp=(start_samp + filt.delay + offsets[ind]) * filt.decimation,
+            signal_length=read_length * filt.decimation,
+            start_samp=(start_samp + offsets[ind]) * filt.decimation,
         )
         # filter to the initial bandwidth of the transmitter
         if bandwidth is not None:
@@ -221,7 +223,8 @@ def tx_signal_model(
             signal[inds] = fsignal[inds]
 
         # filter according to the receiver chain
-        signals[:, ind] = filt.model(signal)[filt.delay :]
+        # keeps the receivers causal delay, including its fractional part
+        signals[:, ind] = filt.model(signal)
 
     if normalize:
         mu = np.mean(signals, axis=0)

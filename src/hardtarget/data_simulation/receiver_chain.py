@@ -128,7 +128,10 @@ class PulseFilter(Protocol):
 @dataclass
 class DigitalReceiverChain:
     """Describes the digital receiver-chain of a radar system,
-    i.e. all the steps that occur after the initial ADC such as filtering and decimation
+    i.e. all the steps that occur after the initial ADC such as filtering and decimation.
+
+    delay is the causal group delay in output samples and may be fractional.
+    model includes this delay, it is not padding or trimmed
     """
 
     model: PulseFilter = lambda x: x
@@ -165,10 +168,8 @@ B414d15Filter = DigitalReceiverChain(
 )
 
 # The causal group delay is (6 * (30 - 1) + 30 * (4 - 1)) / 2 = 132
-# input samples, or 1.1 output samples. TODO: the legacy delay=2 below is not
-# this physical delay. Separate integer padding from fractional timing shifts
-# in the TX models before representing the group delay here accurately.
-MuPost2004Filter = DigitalReceiverChain(model=mu_radar_filter_post_2004, delay=2, decimation=120)
+# input samples, or 132 / 120 = 1.1 output samples.
+MuPost2004Filter = DigitalReceiverChain(model=mu_radar_filter_post_2004, delay=132 / 120, decimation=120)
 
 
 def get_reciver_chain(model: ReceiverChainModel | str) -> DigitalReceiverChain:
