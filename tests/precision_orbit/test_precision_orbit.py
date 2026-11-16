@@ -631,8 +631,8 @@ def test_verify_analysis_orbit_data(
 
 def generate_measurements(ecefs, rx_enu, tx_enu):
 
-    tx_range = np.linalg.norm(tx_enu, axis=0)
-    rx_range = np.linalg.norm(rx_enu, axis=0)
+    tx_range = np.linalg.norm(tx_enu[:3, :], axis=0)
+    rx_range = np.linalg.norm(rx_enu[:3, :], axis=0)
     r_sim = tx_range + rx_range
     v_tx = -np.sum(tx_enu[:3, :] * tx_enu[3:, :], axis=0) / tx_range
     v_rx = -np.sum(rx_enu[:3, :] * rx_enu[3:, :], axis=0) / rx_range
