@@ -199,9 +199,27 @@ def test_range_and_doppler_labels(range_step: int, frequency_decimation: int) ->
         + np.arange(subdivisions)[None, :] / subdivisions
     )
     expected_ranges = gate_delays.ravel() * c / exp.sample_rate  # Total two-way range
-    np.testing.assert_allclose(pro.ranges, expected_ranges, rtol=0, atol=RANGE_ATOL_M)
-    np.testing.assert_allclose(pro.fft_frequencies, expected_frequencies, rtol=0, atol=1e-9)
-    np.testing.assert_allclose(pro.range_rates, expected_frequencies * exp.wavelength, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(
+        pro.ranges,
+        expected_ranges,
+        rtol=0,
+        atol=RANGE_ATOL_M,
+        err_msg="Range labels [m] do not match the configured range-gate propagation delays",
+    )
+    np.testing.assert_allclose(
+        pro.fft_frequencies,
+        expected_frequencies,
+        rtol=0,
+        atol=1e-9,
+        err_msg="Doppler labels [Hz] do not match the FFT bins at the decimated sample rate",
+    )
+    np.testing.assert_allclose(
+        pro.range_rates,
+        expected_frequencies * exp.wavelength,
+        rtol=0,
+        atol=1e-9,
+        err_msg="Range-rate labels [m/s] do not match Doppler frequency times wavelength",
+    )
 
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
@@ -240,7 +258,13 @@ def test_tx_extraction_or_generation(modeled_tx: bool, receiver_model: ReceiverC
     # This checks GMFProcess extraction/generation
     # TODO: we probably dont want to enforce exact tx simulation replication with ours here? or do
     # we?
-    np.testing.assert_allclose(extracted.tx[:, 0], expected_tx, rtol=0, atol=1e-7)
+    np.testing.assert_allclose(
+        extracted.tx[:, 0],
+        expected_tx,
+        rtol=0,
+        atol=1e-7,
+        err_msg=f"TX does not match the recorded waveform with receiver {receiver_model}",
+    )
 
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
@@ -283,7 +307,13 @@ def test_modeled_tx_selects_distinct_codes(first_ipp: int, n_ipp: int) -> None:
     code_indices = (first_ipp + np.arange(n_ipp)) % len(codes)
     expected_tx = np.repeat(codes[code_indices], SAMPLES_PER_BAUD, axis=1).ravel()
     # test GMFProcess actual code selection and TX generator
-    np.testing.assert_allclose(extracted.tx[:, 0], expected_tx, rtol=0, atol=1e-7)
+    np.testing.assert_allclose(
+        extracted.tx[:, 0],
+        expected_tx,
+        rtol=0,
+        atol=1e-7,
+        err_msg=f"Modeled TX code selection/order is incorrect: {first_ipp=}, expected {code_indices=}",
+    )
 
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
