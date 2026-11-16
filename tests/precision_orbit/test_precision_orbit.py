@@ -12,9 +12,11 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+import numpy.typing as npt
 import pytest
 import radardef
 import scipy.constants
+from mpl_toolkits.mplot3d import Axes3D
 from pyant.plotting import gain_heatmap
 from radardef.tools.mpi_tools import CommBar, get_mpi
 from radardef.types import BeamType, EiscatUHFLocation
@@ -38,28 +40,31 @@ from hardtarget.utils.time_conversion import time_interval_to_sample_bound
 from tests.precision_orbit.utils import cdse
 from tests.precision_orbit.utils.dt_standard import str_to_dt
 
-# Process specific configurations
-# gmf_cfg = GMFCfgParams(
-#     n_ipp=5,
-#     ipp_offset=0,
-#     samp_offset=3,
-#     min_range_gate=4000,
-#     max_range_gate=8000,
-#     min_acceleration=-100,
-#     max_acceleration=100,
-#     range_gate_step=1,
-#     frequency_decimation=1,
-#     range_gate_sub_resolution=10,
-#     num_cohints_per_file=10,
-#     node_gpus=1,
-#     acceleration_steps=20,
-# )
+
+# Sky temp specifics
+def missing_dependency(name):
+    def _fail(*args, **kwargs):
+        raise ImportError(f"'{name}' is required for this feature, but it is not installed.")
+
+    return _fail
+
+
+try:
+    from astropy.time import Time, TimeDelta
+    from pygdsm import GlobalSkyModel16
+    from radardef.tools import sky_temperature
+except ImportError:
+    Time = TimeDelta = missing_dependency("astropy")
+    GlobalSkyModel16 = missing_dependency("pygdsm")
+    sky_temperature = missing_dependency("pygdsm/astropy")
+
+
 gmf_cfg = GMFCfgParams(
     n_ipp=1,
     ipp_offset=0,
     samp_offset=3,
-    min_range_gate=5500,  # 10000 sent 3A
-    max_range_gate=6000,  # 12000 sent 3A
+    min_range_gate=5500,
+    max_range_gate=6000,
     min_acceleration=0,
     max_acceleration=0,
     range_gate_step=1,
@@ -113,6 +118,7 @@ def test_verify_analysis_orbit_data(
     snrdb_limit: float,
     include_xcorr=False,
     true_snr=False,
+    sky_temp=False,
     progress=False,
 ):
 
@@ -128,11 +134,12 @@ def test_verify_analysis_orbit_data(
 
     # Time object is noticed in eiscat data
     if SAT == "2B":
-        start_time = str_to_dt("2024-07-04T10:21:16.350")
+        start_time = str_to_dt("2024-07-04T10:21:13.350")
         end_time = str_to_dt("2024-07-04T10:21:21.000")
     else:
         start_time = str_to_dt("2024-12-09T15:29:57.000")
         end_time = str_to_dt("2024-12-09T15:30:08.000")
+        cfg = cfg.copy(min_range_gate=10000, max_range_gate=12000, samp_offset=0)
 
     # get precision orbit data to interpolate
     data_id = cdse.get_orbit_data_id(SAT, start_time, end_time)
@@ -418,25 +425,7 @@ def test_verify_analysis_orbit_data(
         ax[1, 1].set_title("Delta velocity")
         ax[1, 1].legend()
 
-        # Phase
-        ax[2, 0].plot(t_analysed[inds], aligned_p_rel[inds], marker=".", color="g", label="Real phase")
-        ax[2, 0].plot(
-            t_analysed[inds], aligned_p_est[inds], marker=".", ls="none", color="r", label="Estimated phase"
-        )
-        ax[2, 0].set_title("Real vs estimated phase")
-        ax[2, 0].legend()
-
-        ax[2, 1].plot(t_analysed[inds], dp, marker=".", ls="none", label="|p_delta|")
-        ax[2, 1].axhline(np.mean(dp), linestyle="--", color="g", label="mean |p_delta|")
-        # ax[2, 1].axhline(np.abs(dv_limit), linestyle="--", color="r", label="limit")
-        ax[2, 1].set_xlabel("Time [s]")
-        ax[2, 1].set_ylabel("Delta")
-        ax[2, 1].set_title("Delta phase")
-        ax[2, 1].legend()
-
-        # --- Satellite orbit vs radar position ---
-
-        #  Orbit vs position
+        # SNR:
         pointing_k = spherical.sph_to_cart(
             np.array([out.pointing[0, 0], out.pointing[0, 1], 1]),
             degrees=True,
@@ -454,9 +443,68 @@ def test_verify_analysis_orbit_data(
         gains = radar_station.beam.gain(satellite_cart, current_param)
         gainsdb = 10.0 * np.log10(gains)
 
-        pointing_cart *= 4000e3
+        ax[2, 0].plot(
+            t_analysed[inds],
+            snrdb[inds] / np.nanmax(snrdb[inds]),
+            marker=".",
+            ls="none",
+            color="r",
+            label="Normalized Estimated SNR",
+        )
+        ax[2, 0].plot(
+            t_analysed,
+            gainsdb / np.nanmax(gainsdb),
+            marker=".",
+            ls="none",
+            color="b",
+            label="Normalized Gain (from POD)",
+        )
+
+        if expected_snr_db is not None:
+            ax[2, 0].plot(
+                t_analysed,
+                expected_snr_db / np.nanmax(expected_snr_db),
+                marker=".",
+                ls="none",
+                color="m",
+                label="Normalized true potential SNR ",
+            )
+
+        ax[2, 0].set_xlabel("Time [s]")
+        ax[2, 0].set_ylabel("Gain and SNR [1]")
+        ax[2, 0].legend()
+
+        # Noise
+        nf_vec = np.nanmedian(out.noise_estimate_grid, axis=0)
+        nf_vec = nf_vec.reshape((1, nf_vec.size))
+        nf_range = np.nanmedian(nf_vec, axis=0)
+        ax[2, 1].plot(pro.ranges / 2, nf_range)
+        ax[2, 1].set_xlabel("Ranges [m]")
+        ax[2, 1].set_ylabel("Median noise power")
+        ax[2, 1].set_title("Range dependant noise floor")
+
+        """ Phase
+        ax[2, 0].plot(t_analysed[inds], aligned_p_rel[inds], marker=".", color="g", label="Real phase")
+        ax[2, 0].plot(
+            t_analysed[inds], aligned_p_est[inds], marker=".", ls="none", color="r", label="Estimated phase"
+        )
+        ax[2, 0].set_title("Real vs estimated phase")
+        ax[2, 0].legend()
+
+        ax[2, 1].plot(t_analysed[inds], dp, marker=".", ls="none", label="|p_delta|")
+        ax[2, 1].axhline(np.mean(dp), linestyle="--", color="g", label="mean |p_delta|")
+        # ax[2, 1].axhline(np.abs(dv_limit), linestyle="--", color="r", label="limit")
+        ax[2, 1].set_xlabel("Time [s]")
+        ax[2, 1].set_ylabel("Delta")
+        ax[2, 1].set_title("Delta phase")
+        ax[2, 1].legend()
+        """
+
+        # --- Satellite orbit vs radar position ---
+
         fig = plt.figure(figsize=plt.figaspect(0.5))
-        ax = fig.add_subplot(2, 2, 1, projection="3d")
+        columns = 3 if sky_temp else 2
+        ax = fig.add_subplot(2, columns, 1, projection="3d")
 
         # Plot the earth
         r_earth = 6371e3
@@ -477,9 +525,11 @@ def test_verify_analysis_orbit_data(
         )
 
         ax.plot(pos[0, :], pos[1, :], pos[2, :], "-b")
+        arrows_along_3d_line(ax, pos, 6, "b", 0.01)
+        ax.plot(satellite_orbit[0, :], satellite_orbit[1, :], satellite_orbit[2, :], "-m")
         ax.plot(radar_station.ecef[0], radar_station.ecef[1], radar_station.ecef[2], ".g")
         pointing_ecef = frames.enu_to_ecef(
-            lat=radar_station.lat, lon=radar_station.lon, enu=pointing_cart, degrees=True
+            lat=radar_station.lat, lon=radar_station.lon, enu=pointing_cart * 4000e3, degrees=True
         )
         ax.plot(
             [radar_station.ecef[0], radar_station.ecef[0] + pointing_ecef[0]],
@@ -501,7 +551,7 @@ def test_verify_analysis_orbit_data(
             radar_station.enu(satellite_long_orbit),
             radar_station.enu(satellite_long_orbit),
         )
-        ax = fig.add_subplot(2, 2, 2)
+        ax = fig.add_subplot(2, columns, 2)
         ax.plot(t_long, (r_long / 1000) * 0.5, color="g", label="Satelite range from radar")
         ax.axvline(t_analysed.min(), linestyle="--", color="c", label="Analys start")
         ax.axvline(t_analysed.max(), linestyle="--", color="c", label="Analys end")
@@ -510,7 +560,7 @@ def test_verify_analysis_orbit_data(
         ax.legend()
 
         # off-axis angle plot
-        ax = fig.add_subplot(2, 2, 3)
+        ax = fig.add_subplot(2, columns, 3)
 
         ax2 = ax.twinx()
         ax2.tick_params(axis="y", labelcolor="g")
@@ -551,7 +601,7 @@ def test_verify_analysis_orbit_data(
         ax.legend(lines + lines2, labels + labels2)
 
         # Gain heatmap vs satellite position
-        ax = fig.add_subplot(2, 2, 4)
+        ax = fig.add_subplot(2, columns, 4)
         gain_heatmap(
             radar_station.beam,
             current_param,
@@ -568,6 +618,44 @@ def test_verify_analysis_orbit_data(
             ls="none",
             label="Positions detected",
         )
+
+        if sky_temp:
+            ax = fig.add_subplot(2, columns, 5)
+            delta_times = TimeDelta(np.arange(-3600, 3600, 20), format="sec")
+            time = Time(
+                np.datetime64(int(out.epoch_us + out.t[0] * 1e6), "us"), format="datetime64", scale="utc"
+            )
+            gsm = GlobalSkyModel16(freq_unit="Hz", include_cmb=True)
+            gsm_map = gsm.generate(exp.radar_frequency * 1e6)
+
+            if progress:
+                sky_prog = CommBar(tot=len(delta_times), desc="Sky temperature", multi_process_bar=False)
+            else:
+                sky_prog = None
+
+            sky_ant_temperature = []
+            for delta_t in delta_times:
+                tmp = sky_temperature.calculate_antenna_temperature(
+                    radar=radar_station,
+                    time=time + delta_t,
+                    res=300,
+                    gsm_map=gsm_map,
+                    gsm_nside=gsm.nside,
+                )
+                sky_ant_temperature.append(tmp)
+
+                if sky_prog:
+                    sky_prog.update(1)
+
+            if sky_prog:
+                sky_prog.close()
+
+            ax.plot([d.unix for d in (time + delta_times)], sky_ant_temperature, label="K")
+            ax.axvline(t_analysed.min(), linestyle="--", color="c", label="Analys start")
+            ax.axvline(t_analysed.max(), linestyle="--", color="c", label="Analys end")
+            ax.legend()
+            ax.set_xlabel("Time")
+            ax.set_ylabel("Sky temperature [K]")
 
         fig.suptitle(f"{method_lib=} vs SENTINEL-{SAT} high precision orbit data")
 
@@ -659,6 +747,42 @@ def generate_measurements_alt(ecefs, rx_ecef, tx_ecef):
     return r_sim, v_sim
 
 
+def arrows_along_3d_line(
+    ax: Axes3D,
+    pos: npt.NDArray,
+    num_arrows: int = 2,
+    colour: str = "blue",
+    scale: float = 0.015,
+):
+    diffs = np.diff(pos, axis=1)
+    segment_lengths = np.linalg.norm(diffs, axis=0)
+    cum_dist = np.insert(np.cumsum(segment_lengths), 0, 0)
+
+    target_dists = np.linspace(0, cum_dist[-1], num_arrows + 2)[1:-1]
+    arrow_pos = np.array([np.interp(target_dists, cum_dist, pos[i, :]) for i in range(3)])
+    grad = np.gradient(pos, axis=1)
+    arrow_dir = np.array([np.interp(target_dists, cum_dist, grad[i, :]) for i in range(3)])
+
+    norms = np.linalg.norm(arrow_dir, axis=0)
+    unit_dir = arrow_dir / norms
+    arrow_size = cum_dist[-1] * scale
+    arrow_dir_scaled = unit_dir * arrow_size
+
+    arrow_start = arrow_pos - 0.5 * arrow_dir_scaled
+
+    ax.quiver(
+        arrow_start[0],
+        arrow_start[1],
+        arrow_start[2],
+        arrow_dir_scaled[0],
+        arrow_dir_scaled[1],
+        arrow_dir_scaled[2],
+        color=colour,
+        arrow_length_ratio=0.8,
+        linewidth=2,
+    )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="dev function for algorithms")
     parser.add_argument("--plot", action="store_true")
@@ -670,9 +794,10 @@ if __name__ == "__main__":
     parser.add_argument("--impl", default="numpy")
     parser.add_argument("--progress", action="store_true")
     parser.add_argument("--simulated_tx", action="store_true")
-    parser.add_argument("--snr_db", default=15.0, type=float)
+    parser.add_argument("--snr_db", default=20.0, type=float)
     parser.add_argument("--include_xcorr", action="store_true")
     parser.add_argument("--true_snr", action="store_true")
+    parser.add_argument("--sky_temp", action="store_true")
 
     args = parser.parse_args()
     test_verify_analysis_orbit_data(
@@ -682,5 +807,6 @@ if __name__ == "__main__":
         args.snr_db,
         args.include_xcorr,
         args.true_snr,
+        args.sky_temp,
         args.progress,
     )
