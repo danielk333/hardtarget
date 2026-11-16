@@ -36,7 +36,9 @@ def test_echo(plot, impl: Impl):
             dtype=np.float64,
         ),
         rx_channels=np.arange(1, 26).tolist(),
-        fir_filter="mu2004",
+        # TODO: simulate_h5 generates unfiltered pulses but it should be able to take a fir filter,
+        # but since it does not ill dissable the filter here instead for now
+        fir_filter="none",
         samples_per_file=10000000,
     )
 
