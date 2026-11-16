@@ -223,27 +223,21 @@ def test_verify_analysis_orbit_data(
         )
         echo, _, _, _ = echo_ret
 
-    # Get satellite position over the analysed interval
-    t_analysed = np.arange(
-        start=out.epoch_us * 1e-6 + out.t[0],
-        stop=out.epoch_us * 1e-6 + out.t[-1],
-        step=cfg.n_ipp * (exp.t_ipp_usec * 1e-6),
-    )
-    satellite_orbit = interpolated_satellite_pos.get_state(t_analysed)
+    # The parameter reference is always at the integration start
+    t_analysed = out.epoch_us * 1e-6 + out.t
 
-    # Get local enu coordinates relative to the radar station
-    satellite_enu = radar_station.enu(satellite_orbit)
-
-    # Calculate range and velocity relative to the radar station
-    r_rel, v_rel = generate_measurements(
-        satellite_orbit,
-        satellite_enu,
-        satellite_enu,
+    # First estimate the outward light time from the position at transmission.
+    orbit_at_transmission = interpolated_satellite_pos.get_state(t_analysed)
+    approximate_one_way_range_m = np.linalg.norm(
+        orbit_at_transmission[:3, :] - radar_station.ecef[:, None], axis=0
     )
 
-    # Redo with correct scattering time, TODO: verify this is the correct approach
-    time_correction = 0.5 * r_rel / scipy.constants.c
-    satellite_orbit = interpolated_satellite_pos.get_state(t_analysed + time_correction)
+    # Evaluate the orbit at the corresponding scattering time, while keeping
+    # the measurement timestamps at the integration start (monostatic geometry).
+    # I.e. we estimate the parameters for a transmitted reference time t0 but this corresponds to
+    # the parameters of the object at scattering time t0 + LT
+    scattering_times = t_analysed + approximate_one_way_range_m / scipy.constants.c
+    satellite_orbit = interpolated_satellite_pos.get_state(scattering_times)
     satellite_enu = radar_station.enu(satellite_orbit)
     r_rel, v_rel = generate_measurements(
         satellite_orbit,
@@ -483,6 +477,41 @@ def test_verify_analysis_orbit_data(
         ax[2, 1].set_ylabel("Median noise power")
         ax[2, 1].set_title("Range dependant noise floor")
 
+        # Assuming constant RCS, transmit power, and system noise:
+        # monostatic SNR is proportional to G_tx * G_rx / R**4 = G**2 / R**4
+        one_way_range_m = r_rel / 2
+        modeled_snr_shape = gains**2 / one_way_range_m**4
+
+        # Recover the noise actually used by analysis to compute SNR,
+        # since SNR = P_obs / P_noise - 1. noise_estimate_grid is pre-pooling.
+        estimated_noise_power = out.mf_response / (out.snr + 1)
+        estimated_signal_power = out.mf_response - estimated_noise_power
+        selected_range_indices = np.argmax(out.snr_grid, axis=1)
+        raw_noise_power = out.noise_estimate_grid[np.arange(out.t.size), selected_range_indices]
+        detected_indices = np.flatnonzero(inds)
+        reference_index = detected_indices[np.argmax(modeled_snr_shape[inds])]
+
+        # --- SNR calc plots ---
+        fig, ax = plt.subplots(figsize=(12, 6))
+        for values, label, style, mask in [
+            (estimated_noise_power, "Estimated noise power from SNR", ".-", inds),
+            (estimated_signal_power, "Estimated signal power from SNR", ".-", inds),
+            (out.snr, "Estimated SNR", ".-", inds),
+            (modeled_snr_shape, "Constant-RCS model SNR shape", "k--", np.ones_like(inds)),
+            (raw_noise_power, "Estimated noise power", ".", inds),
+        ]:
+            valid = mask & np.isfinite(values) & (values > 0)
+            relative_db = np.full(values.shape, np.nan)
+            relative_db[valid] = 10 * np.log10(values[valid] / values[reference_index])
+            ax.plot(t_analysed, relative_db, style, label=label)
+        ax.axvline(t_analysed[reference_index], color="0.6", linestyle=":", label="Reference index")
+        ax.set_xlabel("Time [s]")
+        ax.set_ylabel("Relative power or SNR [dB]")
+        ax.set_title("Normalized noise, signal power and SNR")
+        ax.grid(alpha=0.3)
+        ax.legend()
+        fig.tight_layout()
+
         """ Phase
         ax[2, 0].plot(t_analysed[inds], aligned_p_rel[inds], marker=".", color="g", label="Real phase")
         ax[2, 0].plot(
@@ -685,17 +714,11 @@ def test_verify_analysis_orbit_data(
         ax[0, 1].set_title("Range-rate observation vs fit")
 
         ax[1, 0].plot(t_analysed[inds], fit.range_residuals, ".")
-        ax[1, 0].plot(t_analysed[inds], r_sigma, c="r", ls="--", label="1 sigma")
-        ax[1, 0].plot(t_analysed[inds], -r_sigma, c="r", ls="--")
         ax[1, 0].set(xlabel="Time [s]", ylabel="Range residual [m]")
-        ax[1, 0].legend()
         ax[1, 0].set_title("Range residuals")
 
         ax[1, 1].plot(t_analysed[inds], fit.range_rate_residuals, ".")
-        ax[1, 1].plot(t_analysed[inds], v_sigma, c="r", ls="--", label="1 sigma")
-        ax[1, 1].plot(t_analysed[inds], -v_sigma, c="r", ls="--")
         ax[1, 1].set(xlabel="Time [s]", ylabel="Range-rate residual [m/s]")
-        ax[1, 1].legend()
         ax[1, 1].set_title("Range-rate residuals")
 
         fig.tight_layout()
