@@ -1,0 +1,341 @@
+"""Test that the single-coherent integration actually recovers correct parameters without passing
+trough the more advanced simulate signal system. This can show more detailed errors on things like
+range and doppler labeling (i.e. which RX index actually correspond to what range) or faulty TX
+signal "decoding".
+
+TODO: also test noise power estimation and SNR calculation trough this system.
+
+Some assumptions:
+- The simple model "freezes" envelope delay and puts motion just in carrier Doppler.
+- Receiver-delay tests use stationary targets so filter response to Doppler cannot be confused with timing errors.
+- All synthetic echoes apply Doppler before the receiver filter and decimator.
+- TX and RX have the same IQ convention and clock, with no noise, or other delays.
+- Away-positive velocity doppler convention
+"""
+
+from dataclasses import replace
+from types import SimpleNamespace
+
+import numpy as np
+import numpy.typing as npt
+import pytest
+from radardef.types import ExpDef
+from scipy.constants import c
+
+from hardtarget.constants import Impl, ReceiverChainModel
+from hardtarget.data_simulation.receiver_chain import get_reciver_chain
+from hardtarget.target_estimation.gmf.gmf_process import GMFProcess
+from hardtarget.target_estimation.gmf.types import GMFCfgParams
+
+# Shared inputs, timing counts refer to recorded (decimated) samples.
+CODE = np.array([1, -1, 1, 1, -1, -1, 1, -1, 1, -1])  # TODO: use radardef code generator when merged
+IPP_SAMPLES = 1000
+TX_START_SAMPLES = 10
+SAMPLES_PER_BAUD = 10
+PROPAGATION_SAMPLES = 209
+
+# net echo phase at file time t=0, including propagation and scattering phase
+ECHO_PHASE_RAD = 0.37
+# numerical tolerances for these noiseless tests
+RANGE_ATOL_M = 1e-6
+DOPPLER_ATOL_HZ = 1e-3
+PHASE_ATOL_RAD = 1e-4
+IMPLEMENTATIONS = [Impl.numpy, Impl.c]
+RECEIVERS = [
+    ReceiverChainModel.b414d15_gaus,
+    ReceiverChainModel.mu2004,
+    ReceiverChainModel.triangular_fir,
+]
+
+
+def _experiment(receiver_model: ReceiverChainModel = ReceiverChainModel.none) -> ExpDef:
+    # Use these numbers to be close to the real cases
+    sample_interval_us = 6 if receiver_model == ReceiverChainModel.mu2004 else 1
+    carrier_mhz = 46.5 if receiver_model == ReceiverChainModel.mu2004 else 927.2
+    return ExpDef(
+        name="analytic_echo",
+        radar_frequency=carrier_mhz,
+        t_ipp_usec=IPP_SAMPLES * sample_interval_us,
+        t_samp_usec=sample_interval_us,
+        t_tx_start_usec=TX_START_SAMPLES * sample_interval_us,
+        t_tx_end_usec=(TX_START_SAMPLES + CODE.size * SAMPLES_PER_BAUD) * sample_interval_us,
+        t_rx_start_usec=0,
+        t_rx_end_usec=IPP_SAMPLES * sample_interval_us,
+        baud_length_usec=SAMPLES_PER_BAUD * sample_interval_us,
+        rx_channels=["sim"],
+        tx_channel="sim",
+        fir_filter=receiver_model,
+        samples_per_file=IPP_SAMPLES,
+        # To add a known pulse-to-pulse phase reversal (code selection is tested differently).
+        code=np.stack([CODE, -CODE]),
+    )
+
+
+def _recording(
+    exp: ExpDef,
+    delay_samples: float,
+    doppler_hz: float = 0.0,
+    phase_rad: float = ECHO_PHASE_RAD,
+    n_ipp: int = 1,
+    tx_phase_rad: float = 0.0,
+    tx_offset_hz: float = 0.0,
+) -> tuple[npt.NDArray, npt.NDArray]:
+    """Independent ADC signal sampling"""
+
+    receiver = get_reciver_chain(exp.fir_filter)
+
+    adc_per_sample = receiver.decimation
+    adc_interval_s = exp.t_samp_usec * 1e-6 / adc_per_sample
+    adc_delay = round(delay_samples * adc_per_sample)
+
+    if not np.isclose(adc_delay, delay_samples * adc_per_sample, rtol=0, atol=1e-9):
+        raise ValueError("gah! its outside the rx box")
+
+    adc_count = n_ipp * exp.ipp_samps * adc_per_sample
+    adc_pulse_samples = CODE.size * SAMPLES_PER_BAUD * adc_per_sample
+
+    pulse_time_s = np.arange(adc_pulse_samples) * adc_interval_s
+    tx_input = np.zeros(adc_count, dtype=np.complex128)
+    for ipp in range(n_ipp):
+        first = (ipp * exp.ipp_samps + TX_START_SAMPLES) * adc_per_sample
+        tx_input[first : first + adc_pulse_samples] = np.repeat(
+            exp.code[ipp % len(exp.code)], SAMPLES_PER_BAUD * adc_per_sample
+        ) * np.exp(1j * (tx_phase_rad + 2 * np.pi * tx_offset_hz * pulse_time_s))
+
+    rx_input = np.zeros_like(tx_input)
+    rx_input[adc_delay:] = tx_input[:-adc_delay]
+    adc_time_s = np.arange(adc_count) * adc_interval_s
+    rx_input *= np.exp(1j * (phase_rad + 2 * np.pi * doppler_hz * adc_time_s))
+    recorded_tx = receiver.model(tx_input)
+    recorded_rx = receiver.model(rx_input)
+    return recorded_tx, recorded_tx + recorded_rx
+
+
+def _config(exp: ExpDef, delay_samples: float) -> GMFCfgParams:
+    # One (TODO: maybe configurable?) baud of delay sweep on each side of the known propagation time
+    coarse_gate = int(np.floor(delay_samples))
+    baud_samples = round(exp.baud_length_usec / exp.t_samp_usec)
+    return GMFCfgParams(
+        n_ipp=1,
+        min_range_gate=coarse_gate - baud_samples,
+        max_range_gate=coarse_gate + baud_samples + 1,
+        range_gate_step=1,
+        range_gate_sub_resolution=1,
+        min_acceleration=0,
+        max_acceleration=0,
+        refine_doppler=True,
+    )
+
+
+def _process(implementation: Impl, exp: ExpDef, cfg: GMFCfgParams, recorded: npt.NDArray) -> GMFProcess:
+    # hack a reader
+    reader = SimpleNamespace(
+        exp_def=exp,
+        cache_state=False,
+        epoch_bounds=(0, recorded.size * exp.t_samp_usec),
+        read=lambda channel, start, length: recorded[start : start + length].copy(),
+    )
+    return GMFProcess(cfg, reader, impl=implementation)
+
+
+def _estimate(process: GMFProcess, first_sample: int = 0) -> tuple[float, float, float]:
+    out = process.analyse_ipps(first_sample)
+    peak = np.argmax(out.mf_responses)
+    return (process.pro_params.ranges[peak], out.doppler_frequencies[peak], out.phases[peak])
+
+
+@pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
+@pytest.mark.parametrize("modeled_tx", [False, True], ids=["observed_tx", "modeled_tx"])
+@pytest.mark.parametrize("radial_velocity_m_s", [-200.0, 200.0])
+def test_single_ipp_parameter_recovery(
+    implementation: Impl, modeled_tx: bool, radial_velocity_m_s: float
+) -> None:
+    exp = _experiment()
+    sample_interval_s = exp.t_samp_usec * 1e-6
+    delay_s = PROPAGATION_SAMPLES * sample_interval_s
+    doppler_hz = -2 * radial_velocity_m_s / exp.wavelength
+
+    cfg = _config(exp, PROPAGATION_SAMPLES).copy(tx_signal_model=modeled_tx)
+    _, recorded = _recording(exp, PROPAGATION_SAMPLES, doppler_hz)
+    process = _process(implementation, exp, cfg, recorded)
+
+    range_m, frequency_hz, phase_rad = _estimate(process)
+    residuals = (
+        range_m - c * delay_s,
+        frequency_hz - doppler_hz,
+        np.angle(np.exp(1j * (phase_rad - ECHO_PHASE_RAD))),
+    )
+    errors = {
+        "range": (residuals[0], RANGE_ATOL_M),
+        "doppler": (residuals[1], DOPPLER_ATOL_HZ),
+        "phase": (residuals[2], PHASE_ATOL_RAD),
+    }
+    for parameter, (error, tolerance) in errors.items():
+        assert abs(error) < tolerance, f"{parameter} residual: {error}"
+
+
+@pytest.mark.parametrize("range_step", [1, 3])
+@pytest.mark.parametrize("frequency_decimation", [1, 2])
+def test_range_and_doppler_labels(range_step: int, frequency_decimation: int) -> None:
+    """Test if range and doppler labels are correct even with higher steps and decimation"""
+    exp = _experiment()
+    first_gate, stop_gate, subdivisions = 200, 224, 3
+
+    cfg = _config(exp, PROPAGATION_SAMPLES).copy(
+        min_range_gate=first_gate,
+        max_range_gate=stop_gate,
+        range_gate_step=range_step,
+        range_gate_sub_resolution=subdivisions,
+        frequency_decimation=frequency_decimation,
+    )
+    # no point in parameterizing over impl here as we are testing the config labels
+    process = _process(Impl.numpy, exp, cfg, np.zeros(exp.ipp_samps, dtype=np.complex128))
+    pro = process.pro_params
+    fft_length = exp.ipp_samps // frequency_decimation
+    fft_sample_rate = exp.sample_rate / frequency_decimation
+    expected_frequencies = (np.arange(fft_length) - fft_length // 2) * fft_sample_rate / fft_length
+    gate_delays = (
+        np.arange(first_gate, stop_gate, range_step)[:, None]
+        + np.arange(subdivisions)[None, :] / subdivisions
+    )
+    expected_ranges = gate_delays.ravel() * c / exp.sample_rate  # Total two-way range
+    np.testing.assert_allclose(pro.ranges, expected_ranges, rtol=0, atol=RANGE_ATOL_M)
+    np.testing.assert_allclose(pro.fft_frequencies, expected_frequencies, rtol=0, atol=1e-9)
+    np.testing.assert_allclose(pro.range_rates, expected_frequencies * exp.wavelength, rtol=0, atol=1e-9)
+
+
+@pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
+@pytest.mark.parametrize("tx_phase_rad", [0.3, 2.3])
+def test_observed_tx_frequency_and_phase_cancel(implementation: Impl, tx_phase_rad: float) -> None:
+    exp = _experiment()
+    doppler_hz = -2 * (-200.0) / exp.wavelength
+    tx_offset_hz = 80.0
+    cfg = _config(exp, PROPAGATION_SAMPLES)
+    _, recorded = _recording(
+        exp, PROPAGATION_SAMPLES, doppler_hz, tx_phase_rad=tx_phase_rad, tx_offset_hz=tx_offset_hz
+    )
+    process = _process(implementation, exp, cfg, recorded)
+    _, frequency_hz, phase_rad = _estimate(process)
+
+    assert frequency_hz == pytest.approx(doppler_hz, abs=DOPPLER_ATOL_HZ)
+
+    phase_error = np.angle(np.exp(1j * (phase_rad - ECHO_PHASE_RAD)))
+    assert abs(phase_error) < PHASE_ATOL_RAD, f"Echo phase error {phase_error} rad"
+
+
+@pytest.mark.parametrize("modeled_tx", [False, True], ids=["observed_tx", "modeled_tx"])
+@pytest.mark.parametrize("receiver_model", [ReceiverChainModel.none, *RECEIVERS])
+def test_tx_extraction_or_generation(modeled_tx: bool, receiver_model: ReceiverChainModel) -> None:
+    exp = _experiment(receiver_model)
+    cfg = _config(exp, PROPAGATION_SAMPLES).copy(tx_signal_model=modeled_tx)
+    # The modeled tx version is given only the code and expdef,
+    # The observed tx must preserve the recorded complex reference, including its carrier offset and phase
+    tx_phase_rad = 0.0 if modeled_tx else 2.3
+    tx_offset_hz = 0.0 if modeled_tx else 80.0
+    tx, recorded = _recording(exp, PROPAGATION_SAMPLES, tx_phase_rad=tx_phase_rad, tx_offset_hz=tx_offset_hz)
+    process = _process(Impl.numpy, exp, cfg, recorded)
+    extracted = process.get_data(0, process.pro_params.read_length)
+    expected_tx = tx[TX_START_SAMPLES : TX_START_SAMPLES + CODE.size * SAMPLES_PER_BAUD]
+
+    # This checks GMFProcess extraction/generation
+    # TODO: we probably dont want to enforce exact tx simulation replication with ours here? or do
+    # we?
+    np.testing.assert_allclose(extracted.tx[:, 0], expected_tx, rtol=0, atol=1e-7)
+
+
+@pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
+@pytest.mark.parametrize("modeled_tx", [False, True], ids=["observed_tx", "modeled_tx"])
+@pytest.mark.parametrize("n_ipp", [2, 3])
+def test_pulse_phase_reversal_cancels(implementation: Impl, modeled_tx: bool, n_ipp: int) -> None:
+    # A stationary target returns CODE, -CODE, CODE, ... with a fixed echo
+    # phase. Correct decoding removes those known pi reversals and integrates
+    # every pulse coherently, rather than interpreting them as doppler/phase shifts
+    exp = _experiment()
+    cfg = _config(exp, PROPAGATION_SAMPLES).copy(n_ipp=n_ipp, tx_signal_model=modeled_tx)
+    _, recorded = _recording(exp, PROPAGATION_SAMPLES, n_ipp=n_ipp)
+    process = _process(implementation, exp, cfg, recorded)
+    out = process.analyse_ipps(0)
+    peak = np.argmax(out.mf_responses)
+    expected_coherent_power = n_ipp * CODE.size * SAMPLES_PER_BAUD
+
+    # check coherence directly: an unrelated range-label error should
+    # not hide this failure to remove the transmitter pulse-to-pulse phase change
+    assert out.doppler_frequencies[peak] == pytest.approx(0, abs=DOPPLER_ATOL_HZ)
+    phase_error = np.angle(np.exp(1j * (out.phases[peak] - ECHO_PHASE_RAD)))
+    assert abs(phase_error) < PHASE_ATOL_RAD
+
+    # GMF uses a unit-energy TX template, unit echo amplitude should give power = N_TX
+    assert out.mf_responses[peak] == pytest.approx(expected_coherent_power, rel=1e-6)
+
+
+@pytest.mark.parametrize("first_ipp, n_ipp", [(0, 1), (1, 1), (2, 4)])
+def test_modeled_tx_selects_distinct_codes(first_ipp: int, n_ipp: int) -> None:
+    # try different code patterns, starting
+    # at code 2 and reading four IPPs also tests code-cycle wraparound
+    codes = np.stack([CODE, np.roll(CODE, 1), np.roll(CODE, 2)])
+    exp = replace(_experiment(), code=codes)
+    cfg = _config(exp, PROPAGATION_SAMPLES).copy(n_ipp=n_ipp, tx_signal_model=True)
+    first_sample = first_ipp * exp.ipp_samps
+    recorded = np.zeros((first_ipp + n_ipp) * exp.ipp_samps, dtype=np.complex128)
+    process = _process(Impl.numpy, exp, cfg, recorded)
+    extracted = process.get_data(first_sample, process.pro_params.read_length)
+
+    code_indices = (first_ipp + np.arange(n_ipp)) % len(codes)
+    expected_tx = np.repeat(codes[code_indices], SAMPLES_PER_BAUD, axis=1).ravel()
+    # test GMFProcess actual code selection and TX generator
+    np.testing.assert_allclose(extracted.tx[:, 0], expected_tx, rtol=0, atol=1e-7)
+
+
+@pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
+@pytest.mark.parametrize("modeled_tx", [False, True], ids=["observed_tx", "modeled_tx"])
+@pytest.mark.parametrize("receiver_model", RECEIVERS)
+@pytest.mark.parametrize("fractional_delay", [0.0, 1 / 3], ids=["whole_sample", "adc_subsample"])
+def test_receiver_delay_range_recovery(
+    implementation: Impl, modeled_tx: bool, receiver_model: ReceiverChainModel, fractional_delay: float
+) -> None:
+    exp = _experiment(receiver_model)
+    delay_samples = PROPAGATION_SAMPLES + fractional_delay
+    # Stationary echo: no doppler or migration ambiguity.
+    cfg = _config(exp, delay_samples).copy(tx_signal_model=modeled_tx, range_gate_sub_resolution=3)
+    _, recorded = _recording(exp, delay_samples)
+    process = _process(implementation, exp, cfg, recorded)
+    range_m, _, _ = _estimate(process)
+    expected_range_m = delay_samples * c / exp.sample_rate
+    assert range_m == pytest.approx(expected_range_m, abs=RANGE_ATOL_M), (
+        f"Range error {range_m - expected_range_m} m; "
+        f"{(range_m - expected_range_m) * exp.sample_rate / c} output samples"
+    )
+
+
+@pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
+@pytest.mark.parametrize(
+    "n_ipp, read_offset, range_step",
+    [(1, 3, 1), (3, 0, 1), (1, 0, 3), (3, 0, 3), (3, 3, 3)],
+)
+def test_read_origin_stepped_gates_and_ipp_gaps(
+    implementation: Impl, n_ipp: int, read_offset: int, range_step: int
+) -> None:
+    exp = _experiment()
+    doppler_hz = 2.25 * exp.sample_rate / exp.ipp_samps  # Deliberately in-between FFT bins
+
+    search_steps = int(np.ceil(SAMPLES_PER_BAUD / range_step))
+    cfg = _config(exp, PROPAGATION_SAMPLES).copy(
+        n_ipp=n_ipp,
+        samp_offset=read_offset,
+        range_gate_step=range_step,
+        min_range_gate=PROPAGATION_SAMPLES - search_steps * range_step,
+        max_range_gate=PROPAGATION_SAMPLES + search_steps * range_step + 1,
+    )
+    first_sample = exp.ipp_samps + read_offset
+    _, recorded = _recording(exp, PROPAGATION_SAMPLES, doppler_hz, n_ipp=n_ipp + 2)
+    process = _process(implementation, exp, cfg, recorded)
+    range_m, frequency_hz, phase_rad = _estimate(process, first_sample)
+    expected_phase = ECHO_PHASE_RAD + 2 * np.pi * doppler_hz * first_sample / exp.sample_rate
+    residuals = (
+        range_m - PROPAGATION_SAMPLES * c / exp.sample_rate,
+        frequency_hz - doppler_hz,
+        np.angle(np.exp(1j * (phase_rad - expected_phase))),
+    )
+    assert abs(residuals[0]) < RANGE_ATOL_M, f"Range, Doppler, phase residuals: {residuals}"
+    assert abs(residuals[1]) < DOPPLER_ATOL_HZ, f"Range, Doppler, phase residuals: {residuals}"
+    assert abs(residuals[2]) < PHASE_ATOL_RAD, f"Range, Doppler, phase residuals: {residuals}"
