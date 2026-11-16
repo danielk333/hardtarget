@@ -240,7 +240,7 @@ def get_ilx_windows(
     # cyclic range gate selector - in the index space of stenciled RX signals
     # TODO: this can be generalized for a-periodic codes ect
     _base_rx_window = np.arange(_tx_pulse_samps, dtype=np.int32)
-    _d_window = _tx_pulse_samps + len(pro_params.range_gates)
+    _d_window = int(np.count_nonzero(pro_params.rx_stencil) // cfg_params.n_ipp)
     _il1_rx_window_blocks = [_base_rx_window + ind * _d_window for ind in range(cfg_params.n_ipp)]
     il1_rx_window_indices = np.concatenate(_il1_rx_window_blocks, dtype=np.int32)
     il0_rx_window_indices = _il0_rx_stencil_indices[il1_rx_window_indices].astype(np.int32)
