@@ -1,7 +1,8 @@
 """Analyse the range and range rate of one radar pulse.
 
 The measured echo is matched against sub-sample transmit-pulse templates. A
-precision orbit file is used to get the expected range and range rate for comparison.
+precision orbit file is used to get the expected range and range-rate for comparison.
+Individual TX/RX phase flips provide a separate range/range-rate estimate.
 """
 
 from __future__ import annotations
@@ -20,11 +21,14 @@ from radardef.types import BeamType, EiscatUHFLocation
 from radardef.types.types import ExpDef
 from scipy import constants
 from scipy.fft import fft, fftfreq, fftshift
+from scipy.interpolate import interp1d
+from scipy.optimize import minimize_scalar
 from spacecoords import interpolation
 from tqdm import tqdm
 
 from hardtarget import plotting
 from hardtarget.constants import ReceiverChainModel
+from hardtarget.data_simulation.receiver_chain import DigitalReceiverChain, get_reciver_chain
 from hardtarget.data_simulation.tx_model import match_pulse_code, tx_modulation_model, tx_signal_model
 from hardtarget.plotting.raw_data_plots import extract_requested_range_gates
 from hardtarget.process.utils import sample_interval_to_closest_ipp
@@ -73,6 +77,23 @@ class PulseData:
     tx_end: int
 
 
+@dataclass(frozen=True)
+class PhaseFlipEstimate:
+    """Two-way ranges from phase flips and their linear fit."""
+
+    r: float
+    r_sigma: float
+    envelope_range_rate: float
+    envelope_range_rate_sigma: float
+    tx_phase_frequency: float
+    tx_frequency: float
+    times: npt.NDArray[np.float64]
+    ranges: npt.NDArray[np.float64]
+    range_sigmas: npt.NDArray[np.float64]
+    used: npt.NDArray[np.bool_]
+    fitted_ranges: npt.NDArray[np.float64]
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data_file", type=Path, help="Radar data file")
@@ -91,8 +112,6 @@ def parse_args() -> argparse.Namespace:
         default="model",
         help="Use an analytic or interpolated measured transmit pulse",
     )
-    # TODO: for some reason my "predicted" code does not match??? look at the tlan files or
-    # something to figure out how to predict the code
     parser.add_argument(
         "--code-source",
         choices=("detected", "sequence"),
@@ -138,12 +157,9 @@ def orbit_references(
     orbit: interpolation.Legendre8,
     epochs: npt.NDArray[np.float64],
 ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-    """TODO: this does a really janky "light-time" correction to account for the actuall
-    scattering time - it might play a role but still not sure. Investigate more.
-    """
 
     def measurements(enu: npt.NDArray[np.float64]) -> tuple[npt.NDArray, npt.NDArray]:
-        one_way_range = np.linalg.norm(enu, axis=0)
+        one_way_range = np.linalg.norm(enu[:3], axis=0)
         one_way_rate = -np.sum(enu[:3] * enu[3:], axis=0) / one_way_range
         return 2 * one_way_range, 2 * one_way_rate
 
@@ -204,20 +220,228 @@ def make_templates(
     )
 
 
+def receiver_impulse_response(receiver: DigitalReceiverChain) -> npt.NDArray[np.float64]:
+    """Recover ADC-rate impulse response.
+    """
+    output_length = int(np.ceil(2 * receiver.delay)) + 2
+    response = np.zeros(output_length * receiver.decimation, dtype=np.float64)
+    for phase in range(receiver.decimation):
+        impulse = np.zeros(response.size, dtype=np.complex128)
+        impulse[phase] = 1
+        filtered = receiver.model(impulse)
+        indices = np.arange(filtered.size) * receiver.decimation - phase
+        valid = indices >= 0
+        response[indices[valid]] = filtered[valid].real
+    return response / response.sum()
+
+
 def estimate_pulse_phase_flips(
-    rx: npt.NDArray[np.complex128],
-    impulse_response,
+    data: PulseData,
+    impulse_response: npt.NDArray[np.float64],
     detected_range_gate: int,
-):
-    """Search range offsets and estimate Doppler at every offset."""
-    # The steps to do this is:
-    # 1. estimate range gate
-    # 2. estimate doppler by decoding
-    # 3. remove doppler, estimate phase flip locations `mask`
-    # 4. remove constant phase by doing signal/mean(signal[~mask])
-    # 5. invert phase flip signals to step-function offset
-    # 6. fit linear function to phase flip ranges
-    raise NotImplementedError()
+    code: npt.NDArray[np.float64],
+    exp_def: ExpDef,
+    matched_frequency: float,
+    template_source: str,
+) -> PhaseFlipEstimate:
+    """Fit three samples at each transition, then fit their propagation delays.
+
+    Methods from Markkanen et al. (2013)
+
+    The three-point forward fit is the same as in `examples/simulation/simulated_filters.py`.
+    """
+    sample_rate = float(exp_def.sample_rate)
+    decimation = get_reciver_chain(exp_def.fir_filter).decimation
+    samples_per_baud = round(exp_def.baud_length_usec / exp_def.t_samp_usec)
+    code_samples = np.repeat(code, samples_per_baud)[: data.tx.size]
+
+    times = np.arange(data.tx.size) / sample_rate
+    echo_start = data.tx_start + detected_range_gate - data.range_start
+    echo = data.rx[echo_start : echo_start + data.tx.size]
+
+    # Down-going flips are converted to the rising-step orientation.
+    step = -1 + 2 * np.cumsum(impulse_response)
+    response = interp1d(np.arange(step.size), step, kind="linear", fill_value=(-1, 1), bounds_error=False)
+    response_delay = np.sum(np.arange(step.size) * impulse_response) / decimation
+
+    # Three samples are numbered 0, 1, 2. The observed transition center is
+    # near sample 1, and we can add one sample on either side to better constrain the inversion.
+    offset_limits = (-response_delay, 2 - response_delay)
+    margin = int(np.ceil(impulse_response.size / decimation)) + 1
+    plateaus = transition_mask(code, samples_per_baud, data.tx.size, margin=margin)
+
+    # The high-SNR TX phase droop is linear in the pulse model. A measured
+    # template contains that slope, so its matched frequency is RX minus TX.
+    # A modeled template gives the raw RX frequency directly.
+    tx_phase = np.unwrap(np.angle(data.tx[plateaus] * code_samples[plateaus]))
+    _, tx_phase_slope = np.polynomial.polynomial.polyfit(times[plateaus], tx_phase, 1)
+    tx_phase_frequency = tx_phase_slope / (2 * np.pi)
+    # TX is a different signal from the RX sweep. Refine its phase-droop
+    # frequency on the plateaus, using the phase fit to select the main lobe.
+    half_lobe = 0.5 / (times[-1] - times[0])
+    _, tx_frequency, _ = dtft_solve(
+        data.tx[plateaus] * code_samples[plateaus],
+        sample_rate,
+        (tx_phase_frequency - half_lobe, tx_phase_frequency + half_lobe),
+        sample_indices=np.flatnonzero(plateaus),
+    )
+    rx_frequency = matched_frequency + (tx_frequency if template_source == "measured" else 0)
+
+    def normalize_envelope(
+        signal: npt.NDArray[np.complex128],
+        frequency: float,
+        amplitude_droop: npt.NDArray[np.float64] | None = None,
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+        baseband = signal * np.exp(-2j * np.pi * frequency * times)
+        amplitude = np.mean(baseband[plateaus] * code_samples[plateaus])
+
+        if amplitude_droop is None:
+            coefficients = np.polynomial.polynomial.polyfit(
+                times[plateaus], (baseband / amplitude * code_samples).real[plateaus], 1
+            )
+            amplitude_droop = np.polynomial.polynomial.polyval(times, coefficients)
+        amplitude = np.mean(baseband[plateaus] / amplitude_droop[plateaus] * code_samples[plateaus])
+        normalized = baseband / amplitude
+
+        # Circular complex noise has equal I/Q variances. Off-transition Q
+        # estimates the component noise without counting the code sidelobes.
+        component_variance = np.var(normalized.imag[plateaus], ddof=2)
+        return (
+            normalized.real / amplitude_droop,
+            component_variance / amplitude_droop**2,
+            amplitude_droop,
+        )
+
+    tx_envelope, tx_variance, droop = normalize_envelope(data.tx, tx_frequency)
+    rx_envelope, rx_variance, _ = normalize_envelope(echo, rx_frequency, droop)
+    flips = np.flatnonzero(np.diff(code) != 0) + 1
+
+    def flip_times(
+        envelope: npt.NDArray[np.float64], variances: npt.NDArray[np.float64]
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.bool_]]:
+        locations = np.full(flips.size, np.nan)
+        timing_variances = np.full(flips.size, np.nan)
+        used = np.zeros(flips.size, dtype=bool)
+        samples = np.arange(3)
+
+        def fit_transition(offset: float, points: npt.NDArray[np.float64]) -> float:
+            predicted = response((samples - offset) * decimation)
+            return float(np.sum((predicted - points) ** 2))
+
+        for index, flip in enumerate(flips):
+            # find the samples for the transition
+            boundary = flip * samples_per_baud
+            candidates = np.arange(max(0, boundary - margin), min(envelope.size, boundary + margin + 1))
+            center = candidates[np.argmin(np.abs(envelope[candidates]))]
+            if center == 0 or center == envelope.size - 1:
+                continue
+            sample_indices = center - 1 + samples
+
+            # invert out the transition offset
+            points = code[flip] * envelope[sample_indices]
+            result = minimize_scalar(
+                fit_transition,
+                bounds=offset_limits,
+                args=(points,),
+                method="bounded",
+                options={"xatol": 1e-10},
+            )
+
+            # Propagate noise through the three-point least-squares fit using
+            # the derivatives of the same piecewise-linear forward response
+            cells = np.floor((samples - result.x) * decimation).astype(int)
+            inside = (cells >= 0) & (cells < step.size - 1)
+            slopes = np.zeros(3)
+            slopes[inside] = (step[cells[inside] + 1] - step[cells[inside]]) * decimation
+            information = np.sum(slopes**2)
+            if not result.success or information == 0:
+                continue
+            locations[index] = (center - 1 + result.x) / sample_rate
+            timing_variances[index] = (
+                np.sum(slopes**2 * variances[sample_indices]) / information**2 / sample_rate**2
+            )
+            used[index] = True
+
+        return locations, timing_variances, used
+
+    tx_times, tx_time_variances, tx_used = flip_times(tx_envelope, tx_variance)
+    rx_times, rx_time_variances, rx_used = flip_times(rx_envelope, rx_variance)
+    propagation_time = detected_range_gate / sample_rate
+    ranges = constants.c * (propagation_time + rx_times - tx_times)
+    range_variances = constants.c**2 * (rx_time_variances + tx_time_variances)
+    scattering_times = data.tx_start / sample_rate + (propagation_time + rx_times + tx_times) / 2
+    used = tx_used & rx_used & np.isfinite(ranges) & (range_variances > 0)
+    if np.count_nonzero(used) < 2:
+        raise ValueError(f"Only {np.count_nonzero(used)} paired phase flips have valid three-sample fits")
+
+    # The fit uses reflection times (see eq. 11 in Markkanen)
+    # Evaluate it for transmission at the integration start
+    reference_time = propagation_time / 2
+    theory = np.column_stack((np.ones(flips.size), scattering_times - reference_time))
+    inverse_sigmas = 1 / np.sqrt(range_variances[used])
+    weighted_theory = theory[used] * inverse_sigmas[:, None]
+    coarse_range = constants.c * propagation_time
+    parameters = np.linalg.lstsq(weighted_theory, (ranges[used] - coarse_range) * inverse_sigmas, rcond=None)[
+        0
+    ]
+    covariance = np.linalg.inv(weighted_theory.T @ weighted_theory)
+    return PhaseFlipEstimate(
+        r=float(coarse_range + parameters[0]),
+        r_sigma=float(np.sqrt(covariance[0, 0])),
+        envelope_range_rate=float(-parameters[1]),
+        envelope_range_rate_sigma=float(np.sqrt(covariance[1, 1])),
+        tx_phase_frequency=float(tx_phase_frequency),
+        tx_frequency=float(tx_frequency),
+        times=scattering_times,
+        ranges=ranges,
+        range_sigmas=np.sqrt(range_variances),
+        used=used,
+        fitted_ranges=coarse_range + theory @ parameters,
+    )
+
+
+def plot_phase_flips(
+    flips: PhaseFlipEstimate, reference: OrbitReference, matched: PulseEstimate
+) -> plt.Figure:
+    """plot each transitions range, uncertainty, and residual."""
+    fig, axes = plt.subplots(3, 1, figsize=(11, 10), constrained_layout=True)
+    axes[1].sharex(axes[0])
+    t_ms = flips.times * 1e3
+    axes[0].plot(t_ms, flips.ranges - reference.r, ".", color="0.6", label="All paired flips")
+    axes[0].errorbar(
+        t_ms[flips.used],
+        (flips.ranges - reference.r)[flips.used],
+        yerr=flips.range_sigmas[flips.used],
+        fmt=".",
+        label="Accepted flips, 1 sigma",
+    )
+    axes[0].plot(t_ms, flips.fitted_ranges - reference.r, label="Weighted linear fit")
+    axes[0].axhline(0, color="tab:red", ls="--", label="Orbit range at reference epoch")
+    axes[0].set(ylabel="Two-way range minus orbit reference [m]", title="Ranges from individual phase flips")
+    axes[0].legend()
+    axes[1].errorbar(
+        t_ms[flips.used],
+        (flips.ranges - flips.fitted_ranges)[flips.used],
+        yerr=flips.range_sigmas[flips.used],
+        fmt=".",
+    )
+    axes[1].axhline(0, color="#808080", ls="--")
+    axes[1].set(xlabel="Scattering time from integration start [ms]", ylabel="Linear-fit residual [m]")
+    axes[2].errorbar(
+        [0],
+        [flips.envelope_range_rate],
+        yerr=[flips.envelope_range_rate_sigma],
+        fmt="o",
+        capsize=5,
+        label=f"Flip migration: {flips.envelope_range_rate:.1f} +/- {flips.envelope_range_rate_sigma:.1f} m/s",
+    )
+    axes[2].axhline(matched.v, color="tab:orange", ls=":", label=f"MF Doppler: {matched.v:.3f} m/s")
+    axes[2].axhline(reference.v, color="tab:red", ls="--", label=f"Orbit: {reference.v:.3f} m/s")
+    axes[2].set(
+        xticks=[], ylabel="Two-way range rate [m/s]", title="Single-pulse range-rate comparison (1 sigma)"
+    )
+    axes[2].legend()
+    return fig
 
 
 def estimate_pulse(
@@ -562,21 +786,53 @@ def main() -> None:
         sub_resolution=args.sub_resolution,
     )
 
-    analysed_epochs = np.arange(
-        start=start_dt.timestamp(),
-        stop=end_dt.timestamp(),
-        step=reader.exp_def.t_ipp_usec * 1e-6,
-    )
-    reference_ranges, reference_rates = orbit_references(radar, orbit, analysed_epochs)
-    reference = OrbitReference(
-        r=reference_ranges[args.ipp_index],
-        v=reference_rates[args.ipp_index],
-    )
     sample_rate = float(reader.exp_def.sample_rate)
+    pulse_sample = bounds.start + args.offset + args.ipp_index * reader.exp_def.ipp_samps
+    pulse_epoch = reader.epoch_bounds.ts_start_usec * 1e-6 + pulse_sample / sample_rate
+    reference_ranges, reference_rates = orbit_references(radar, orbit, np.array([pulse_epoch]))
+    reference = OrbitReference(
+        r=reference_ranges[0],
+        v=reference_rates[0],
+    )
     carrier = args.radar_frequency_mhz * 1e6
     estimate = estimate_pulse(rx, templates, args.min_range_gate, args.max_range_gate, sample_rate, carrier)
     print(f"Range:      {estimate.r / 1e3:.3f} km ({estimate.r - reference.r:+.1f} m)")
     print(f"Range rate: {estimate.v:.3f} m/s ({estimate.v - reference.v:+.3f} m/s)")
+
+    data = PulseData(
+        signal=signal,
+        rx=rx,
+        tx=tx,
+        templates=make_templates(tx, reader.exp_def, code_index, args.sub_resolution, "model"),
+        measured_templates=measured_templates,
+        range_start=range_start,
+        tx_start=tx_start,
+        tx_end=tx_end,
+    )
+    receiver = get_reciver_chain(reader.exp_def.fir_filter)
+    phase_flips = estimate_pulse_phase_flips(
+        data,
+        receiver_impulse_response(receiver),
+        args.min_range_gate + estimate.range_index,
+        reader.exp_def.code[code_index],
+        reader.exp_def,
+        estimate.frequency,
+        args.template,
+    )
+    print(
+        f"Phase-flip range: {phase_flips.r / 1e3:.6f} km "
+        f"({phase_flips.r - reference.r:+.1f} m), statistical sigma={phase_flips.r_sigma:.2f} m"
+    )
+    print(
+        f"TX phase frequency: linear fit {phase_flips.tx_phase_frequency:.6f} Hz; "
+        f"DTFT {phase_flips.tx_frequency:.6f} Hz"
+    )
+    print(f"Accepted phase flips: {np.count_nonzero(phase_flips.used)}/{phase_flips.used.size}")
+    print(
+        f"Range rate from flip timing: {phase_flips.envelope_range_rate:.1f} m/s "
+        f"({phase_flips.envelope_range_rate - reference.v:+.1f} m/s), "
+        f"statistical sigma={phase_flips.envelope_range_rate_sigma:.1f} m/s"
+    )
 
     samples_per_baud = int(round(reader.exp_def.baud_length_usec / reader.exp_def.t_samp_usec))
     template_offsets = np.linspace(0.0, 1.0, num=args.sub_resolution)
@@ -588,19 +844,11 @@ def main() -> None:
         reader.exp_def.code[code_index],
         samples_per_baud,
     )
+    figures.append(plot_phase_flips(phase_flips, reference, estimate))
     if args.diagnostics == "full":
         figures.extend(
             plot_full_diagnostics(
-                PulseData(
-                    signal=signal,
-                    rx=rx,
-                    tx=tx,
-                    templates=make_templates(tx, reader.exp_def, code_index, args.sub_resolution, "model"),
-                    measured_templates=measured_templates,
-                    range_start=range_start,
-                    tx_start=tx_start,
-                    tx_end=tx_end,
-                ),
+                data,
                 estimate,
                 reference,
                 reader.exp_def.code[code_index],
