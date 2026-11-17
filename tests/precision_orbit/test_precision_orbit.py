@@ -688,16 +688,16 @@ def test_verify_analysis_orbit_data(
 
         fig.suptitle(f"{method_lib=} vs SENTINEL-{SAT} high precision orbit data")
 
-        # fit data
-        r_sigma = (r_rel[inds] - out.ranges[inds]) ** 2
-        v_sigma = (v_rel[inds] - out.range_rates[inds]) ** 2
+        # TODO: Ill use local variance until proper uncertainties are done
+        range_variances = local_variances(t_analysed[inds], out.ranges[inds], polynomial_degree=3)
+        range_rate_variances = local_variances(t_analysed[inds], out.range_rates[inds], polynomial_degree=2)
         fit = fit_trajectory(
             t_analysed[inds],
             out.ranges[inds],
             t_analysed[inds],
             -out.range_rates[inds],
-            range_variances=r_sigma,
-            range_rate_variances=v_sigma,
+            range_variances=range_variances,
+            range_rate_variances=range_rate_variances,
             reference_time=None,
         )
         fig, ax = plt.subplots(2, 2, figsize=(11, 7), sharex="col")
@@ -738,6 +738,28 @@ def test_verify_analysis_orbit_data(
     assert np.abs(np.mean(dv)) < dv_limit, (
         f"Estimated velocity is far off the real velocity! limit: {dv_limit} [m/s] > delta: {np.abs(np.mean(dv))} [m/s]"
     )
+
+
+def local_variances(
+    times: npt.NDArray[np.float64],
+    values: npt.NDArray[np.float64],
+    polynomial_degree: int,
+    window_size: int = 21,
+) -> npt.NDArray[np.float64]:
+    """Estimate local variance after removing a polynomial trend in actual time
+    """
+    window_size = min(window_size, values.size)
+    degrees_of_freedom = window_size - polynomial_degree - 1
+    variances = np.empty_like(values)
+    for index in range(values.size):
+        start = max(0, min(index - window_size // 2, values.size - window_size))
+        window = slice(start, start + window_size)
+        local_times = times[window] - times[index]
+        local_values = values[window] - values[index]
+        coefficients = np.polynomial.polynomial.polyfit(local_times, local_values, polynomial_degree)
+        residuals = local_values - np.polynomial.polynomial.polyval(local_times, coefficients)
+        variances[index] = np.sum(residuals**2) / degrees_of_freedom
+    return variances
 
 
 def generate_measurements(ecefs, rx_enu, tx_enu):
