@@ -7,7 +7,13 @@ import numpy as np
 from matplotlib import pyplot as plt
 
 from hardtarget.constants import ReceiverChainModel
+from hardtarget.data_simulation.receiver_chain import get_reciver_chain
 from hardtarget.data_simulation.tx_model import tx_signal_model
+from hardtarget.target_estimation.phase_transition_solvers import (
+    fit_transition,
+    phase_transition_model,
+    receiver_impulse_response,
+)
 
 # First we define a simple code
 # ```
@@ -96,103 +102,59 @@ axes[0].legend()
 axes[0].set_title(f"Simulated TX Signal, subresolution: {example_sub_resolution}")
 axes[1].set_title("Sub step")
 
-plt.show()
-# TODO: fix below
-"""
-# We can also model the phase flip behaviour directly
-values, offsets = phase_flip_model(filt=fir_filter, sample_offset=2)
+# Model three samples around a rising transition. Coordinates and fitted
+# offsets are in output samples
+receiver = get_reciver_chain(fir_filter)
+impulse = receiver_impulse_response(receiver)
+transition = phase_transition_model(impulse, receiver.decimation)
+transition_samples = np.arange(3, dtype=float)
+offsets = np.linspace(0, 1, 201)
 
 fig, ax = plt.subplots()
-ax.plot(offsets, np.real(values[:, -1]), label="Index -1")
-ax.plot(offsets, np.real(values[:, 0]), label="Index 0")
-ax.plot(offsets, np.real(values[:, 1]), label="Index +1")
-ax.set_xlabel("Decimated sample offset [1]")
-ax.set_ylabel("Transition sample real-amplitude [1]")
-ax.grid()
+for sample in transition_samples:
+    ax.plot(offsets, transition(sample - offsets), label=f"Sample {sample:g}")
+ax.set(xlabel="Transition offset [output samples]", ylabel="Normalized amplitude")
 ax.legend()
+ax.grid()
 
+# Generate the observations through the actual receiver chain, including ADC
+# sampling, filtering and decimation. These offsets are known delays,
+# not a fitted template grid.
+transition_start = 5
+adc_offsets = np.arange(receiver.decimation + 1) / receiver.decimation
+observations = np.empty((adc_offsets.size, transition_samples.size))
+for index in range(adc_offsets.size):
+    adc_signal = np.full(10 * receiver.decimation, -1, dtype=np.complex128)
+    adc_signal[transition_start * receiver.decimation + index :] = 1
+    recorded = receiver.model(adc_signal)
+    observations[index] = recorded[transition_start + transition_samples.astype(int)].real
 
-# We can also solve for the offset
+rng = np.random.default_rng(124)
+phase_rad = 0.23
+noise_sigma = 0.1
+true_index = round(0.4 * receiver.decimation)
+true_offset = adc_offsets[true_index]
+noise = noise_sigma * (rng.normal(size=3) + 1j * rng.normal(size=3))
+noisy_signal = np.exp(1j * phase_rad) * observations[true_index] + noise
+# Use the known phase here to isolate transition timing.
 
-base_resolution = constants.c * t_samp_usec * 1e-6 / decimation
-decimated_resolution = constants.c * t_samp_usec * 1e-6
-true_offset = example_sub_resolution[2]
-samps = np.arange(tx.shape[0])
-sub_resolution = np.linspace(0, 1, num=decimation)
+points = (noisy_signal * np.exp(-1j * phase_rad)).real
+estimated_offset, offset_variance = fit_transition(points, transition, variances=np.full(3, noise_sigma**2))
+print(f"True transition offset: {true_offset:.6f} output samples")
+print(f"Fitted offset: {estimated_offset:.6f}, statistical sigma: {np.sqrt(offset_variance):.6f}")
 
+fig, axes = plt.subplots(2, 1, figsize=(9, 7))
+objective = np.sum((transition(transition_samples[:, None] - offsets) - points[:, None]) ** 2, axis=0)
+axes[0].plot(offsets, objective)
+axes[0].axvline(true_offset, color="tab:red", label="True offset")
+axes[0].axvline(estimated_offset, color="tab:green", label="Fitted offset")
+axes[0].set(xlabel="Transition offset [output samples]", ylabel="Sum of squared errors")
+axes[0].legend()
+axes[1].plot(transition_samples, observations[true_index], "o", label="Receiver output")
+axes[1].plot(transition_samples, points, "x", label="Noisy observations")
+axes[1].plot(transition_samples, transition(transition_samples - estimated_offset), ".-", label="Fit")
+axes[1].set(xlabel="Output sample", ylabel="Normalized amplitude")
+axes[1].legend()
+fig.tight_layout()
 
-def simulate_and_match(noise_sigma, offset):
-    tx = tx_signal_model(
-        code=code,
-        baud_length_usec=baud_length_usec,
-        t_samp_usec=t_samp_usec,
-        start_samp=tx_samples * 0.5,
-        ipp_samps=tx_samples * 10,
-        read_length=tx_samples * 2,
-        sub_resolution=np.array([offset]),
-        filt=fir_filter,
-        bandwidth=None,
-    )
-    xi = noise_sigma * (np.random.randn(tx.shape[0]) + 1j * np.random.randn(tx.shape[0]))
-    noisy_signal = np.exp(1j * 0.23) * tx[:, 0] + xi
-
-    tx_match = tx_signal_model(
-        code=code,
-        baud_length_usec=baud_length_usec,
-        t_samp_usec=t_samp_usec,
-        start_samp=tx_samples * 0.5,
-        ipp_samps=tx_samples * 10,
-        read_length=tx_samples * 2,
-        sub_resolution=sub_resolution,
-        filt=fir_filter,
-        bandwidth=None,
-        normalize=True,
-    )
-    mu = np.mean(noisy_signal)
-    sig = np.std(noisy_signal)
-    noisy_signal = (noisy_signal - mu) / sig
-
-    match = np.abs(np.sum(noisy_signal[:, None] * np.conj(tx_match), axis=0))
-    best_match = np.argmax(match)
-    return match, best_match, tx_match, noisy_signal
-
-
-match, best_match, tx_match, noisy_signal = simulate_and_match(0, true_offset)
-proper_match = np.argmin(np.abs(sub_resolution - true_offset))
-
-fig, axes = plt.subplots(3, 1)
-axes[0].plot(samps, np.real(noisy_signal))
-axes[1].plot(sub_resolution, match)
-axes[1].axvline(true_offset, c="r")
-axes[1].axvline(sub_resolution[best_match], c="g")
-axes[2].plot(samps, np.real(noisy_signal), "-b")
-axes[2].plot(samps, np.real(tx_match[:, best_match]), "-r")
-axes[2].plot(samps, np.real(tx_match[:, proper_match]), "--k")
-
-
-# And we can estimate the accuracy of such an inversion
-
-noise_sigmas = np.linspace(0, 1, 20)
-# noise_sigmas = np.linspace(0, 1, 1)
-errors = np.zeros((len(noise_sigmas), 2))
-mc_samples = 30
-pbar = tqdm(desc="MC err", total=len(noise_sigmas) * mc_samples)
-for ni, ns in enumerate(noise_sigmas):
-    offsets = np.random.rand(mc_samples)
-    mc_errs = np.zeros((mc_samples,), dtype=np.float64)
-    for mci in range(mc_samples):
-        _, best_match, _, _ = simulate_and_match(ns, offsets[mci])
-        mc_errs[mci] = offsets[mci] - sub_resolution[best_match]
-        pbar.update(1)
-    errors[ni, 0] = np.mean(np.abs(mc_errs))
-    errors[ni, 1] = np.std(np.abs(mc_errs))
-pbar.close()
-
-errors *= t_samp_usec * constants.c * 1e-6
-fig, ax = plt.subplots()
-ax.semilogy(noise_sigmas, errors[:, 0])
-ax.semilogy(noise_sigmas, errors[:, 0] + errors[:, 1], ls="--")
-ax.axhline(base_resolution, c="g")
-ax.axhline(decimated_resolution, c="r")
-
-"""
+plt.show()
