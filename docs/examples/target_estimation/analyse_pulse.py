@@ -21,18 +21,21 @@ from radardef.types import BeamType, EiscatUHFLocation
 from radardef.types.types import ExpDef
 from scipy import constants
 from scipy.fft import fft, fftfreq, fftshift
-from scipy.interpolate import interp1d
-from scipy.optimize import minimize_scalar
 from spacecoords import interpolation
 from tqdm import tqdm
 
 from hardtarget import plotting
 from hardtarget.constants import ReceiverChainModel
-from hardtarget.data_simulation.receiver_chain import DigitalReceiverChain, get_reciver_chain
+from hardtarget.data_simulation.receiver_chain import get_reciver_chain
 from hardtarget.data_simulation.tx_model import match_pulse_code, tx_modulation_model, tx_signal_model
 from hardtarget.plotting.raw_data_plots import extract_requested_range_gates
 from hardtarget.process.utils import sample_interval_to_closest_ipp
 from hardtarget.target_estimation.dtft_solvers import dtft_solve
+from hardtarget.target_estimation.phase_transition_solvers import (
+    fit_transition,
+    phase_transition_model,
+    receiver_impulse_response,
+)
 from hardtarget.utils.time_conversion import time_interval_to_sample_bound, ts_from_str
 
 DEFAULT_START_TIME = "2024-07-04T10:21:17.500"
@@ -220,21 +223,6 @@ def make_templates(
     )
 
 
-def receiver_impulse_response(receiver: DigitalReceiverChain) -> npt.NDArray[np.float64]:
-    """Recover ADC-rate impulse response.
-    """
-    output_length = int(np.ceil(2 * receiver.delay)) + 2
-    response = np.zeros(output_length * receiver.decimation, dtype=np.float64)
-    for phase in range(receiver.decimation):
-        impulse = np.zeros(response.size, dtype=np.complex128)
-        impulse[phase] = 1
-        filtered = receiver.model(impulse)
-        indices = np.arange(filtered.size) * receiver.decimation - phase
-        valid = indices >= 0
-        response[indices[valid]] = filtered[valid].real
-    return response / response.sum()
-
-
 def estimate_pulse_phase_flips(
     data: PulseData,
     impulse_response: npt.NDArray[np.float64],
@@ -260,9 +248,8 @@ def estimate_pulse_phase_flips(
     echo = data.rx[echo_start : echo_start + data.tx.size]
 
     # Down-going flips are converted to the rising-step orientation.
-    step = -1 + 2 * np.cumsum(impulse_response)
-    response = interp1d(np.arange(step.size), step, kind="linear", fill_value=(-1, 1), bounds_error=False)
-    response_delay = np.sum(np.arange(step.size) * impulse_response) / decimation
+    response = phase_transition_model(impulse_response, decimation)
+    response_delay = np.sum(np.arange(impulse_response.size) * impulse_response) / decimation
 
     # Three samples are numbered 0, 1, 2. The observed transition center is
     # near sample 1, and we can add one sample on either side to better constrain the inversion.
@@ -324,10 +311,6 @@ def estimate_pulse_phase_flips(
         used = np.zeros(flips.size, dtype=bool)
         samples = np.arange(3)
 
-        def fit_transition(offset: float, points: npt.NDArray[np.float64]) -> float:
-            predicted = response((samples - offset) * decimation)
-            return float(np.sum((predicted - points) ** 2))
-
         for index, flip in enumerate(flips):
             # find the samples for the transition
             boundary = flip * samples_per_baud
@@ -339,27 +322,13 @@ def estimate_pulse_phase_flips(
 
             # invert out the transition offset
             points = code[flip] * envelope[sample_indices]
-            result = minimize_scalar(
-                fit_transition,
-                bounds=offset_limits,
-                args=(points,),
-                method="bounded",
-                options={"xatol": 1e-10},
+            offset, variance = fit_transition(
+                points, response, offset_limits, variances=variances[sample_indices]
             )
-
-            # Propagate noise through the three-point least-squares fit using
-            # the derivatives of the same piecewise-linear forward response
-            cells = np.floor((samples - result.x) * decimation).astype(int)
-            inside = (cells >= 0) & (cells < step.size - 1)
-            slopes = np.zeros(3)
-            slopes[inside] = (step[cells[inside] + 1] - step[cells[inside]]) * decimation
-            information = np.sum(slopes**2)
-            if not result.success or information == 0:
+            if not np.isfinite(offset) or not np.isfinite(variance):
                 continue
-            locations[index] = (center - 1 + result.x) / sample_rate
-            timing_variances[index] = (
-                np.sum(slopes**2 * variances[sample_indices]) / information**2 / sample_rate**2
-            )
+            locations[index] = (center - 1 + offset) / sample_rate
+            timing_variances[index] = variance / sample_rate**2
             used[index] = True
 
         return locations, timing_variances, used
