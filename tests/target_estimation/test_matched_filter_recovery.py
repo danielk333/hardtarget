@@ -176,6 +176,57 @@ def _gaussian_recovery(implementation: Impl, modeled_tx: bool, amplitude: float,
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
 @pytest.mark.parametrize("modeled_tx", [False, True], ids=["observed_tx", "modeled_tx"])
+@pytest.mark.parametrize("amplitude", [0.25, 2.5])
+@pytest.mark.parametrize(
+    "sample_amplitudes, expected_corr",
+    [((1.0, 1.0), 1.0), ((1.0, 3.0), 2 / np.sqrt(5))],
+    ids=["perfect_match", "amplitude_mismatch"],
+)
+def test_noiseless_normalized_cross_correlation(
+    implementation: Impl,
+    modeled_tx: bool,
+    amplitude: float,
+    sample_amplitudes: tuple[float, float],
+    expected_corr: float,
+) -> None:
+    """Test correlation magnitude is scale/phase invariant and within range [0, 1].
+
+    Alternating echo amplitudes of 1 and 3 have mean 2 and RMS sqrt(5)
+    With constant-modulus TX this gives correlation 2/sqrt(5), not its square.
+    """
+    raise NotImplementedError("needs the `.corr` to be implemented")
+    exp = _experiment()
+    cfg = _config(exp, PROPAGATION_SAMPLES).copy(
+        min_range_gate=PROPAGATION_SAMPLES,
+        max_range_gate=PROPAGATION_SAMPLES + 1,
+        tx_signal_model=modeled_tx,
+        refine_doppler=False,
+    )
+    _, recorded = _recording(exp, PROPAGATION_SAMPLES)
+    pulse_samples = CODE.size * SAMPLES_PER_BAUD
+    echo_start = TX_START_SAMPLES + PROPAGATION_SAMPLES
+
+    # if the sample amplitudes are different, we modulate the RX code in amplitude
+    # which will affect the correlation, otherwise this is just * by amplitude
+    recorded[echo_start : echo_start + pulse_samples] *= amplitude * np.tile(
+        sample_amplitudes, pulse_samples // 2
+    )
+
+    process = _process(implementation, exp, cfg, recorded)
+    process.data.pointing = lambda sample: SimpleNamespace(azimuth=0.0, elevation=90.0)
+    variables = process.stack_vars([process.analyse_ipps(0)])
+    out = process.generate_output(variables, 0, exp, cfg, process.pro_params)
+
+    assert np.all(np.isfinite(out.corr)), "Normalized correlation is not finite"
+    assert np.all((out.corr >= 0) & (out.corr <= 1)), "Normalized correlation must lie in [0, 1]"
+    np.testing.assert_allclose(
+        out.corr, expected_corr, rtol=0, atol=1e-6,
+        err_msg="Noiseless normalized correlation does not match the known analytical correlation",
+    )
+
+
+@pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
+@pytest.mark.parametrize("modeled_tx", [False, True], ids=["observed_tx", "modeled_tx"])
 @pytest.mark.parametrize("sigma", [0.1, 0.2])
 def test_gaussian_noise_power(implementation: Impl, modeled_tx: bool, sigma: float) -> None:
     # sigma is the standard deviation of EACH quadrature (units: ADC-normalized volts usually)
