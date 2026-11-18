@@ -196,30 +196,33 @@ def select_code(
 
 
 def make_templates(
-    tx: npt.NDArray[np.complex128],
+    signal: npt.NDArray[np.complex128],
     exp_def: ExpDef,
     code_index: int,
     count: int,
     source: str,
 ) -> npt.NDArray[np.complex128]:
-
+    tx_start = int(exp_def.t_tx_start_usec / exp_def.t_samp_usec)
+    tx_end = int(exp_def.t_tx_end_usec / exp_def.t_samp_usec)
     if source == "measured":
+        # Interpolate before cropping!
+        stencil = np.zeros(signal.size, dtype=bool)
+        stencil[tx_start:tx_end] = True
         return tx_modulation_model(
-            tx,
-            np.ones(tx.size, dtype=bool),
+            signal,
+            stencil,
             sub_resolution=count,
-            filt=ReceiverChainModel.b414d15_gaus,
-        )
+            filt=exp_def.fir_filter,
+        )[stencil]
     return tx_signal_model(
         code=exp_def.code[code_index],
         baud_length_usec=exp_def.baud_length_usec,
         t_samp_usec=exp_def.t_samp_usec,
         ipp_samps=exp_def.ipp_samps,
-        read_length=tx.size,
+        read_length=tx_end - tx_start,
         sub_resolution=count,
         bandwidth=None,
-        filt=ReceiverChainModel.b414d15_gaus,
-        # normalize=True,
+        filt=exp_def.fir_filter,
     )
 
 
