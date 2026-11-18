@@ -177,6 +177,7 @@ def _gaussian_recovery(implementation: Impl, modeled_tx: bool, amplitude: float,
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
 @pytest.mark.parametrize("modeled_tx", [False, True], ids=["observed_tx", "modeled_tx"])
 @pytest.mark.parametrize("amplitude", [0.25, 2.5])
+@pytest.mark.parametrize("refine_doppler", [False, True])
 @pytest.mark.parametrize(
     "sample_amplitudes, expected_corr",
     [((1.0, 1.0), 1.0), ((1.0, 3.0), 2 / np.sqrt(5))],
@@ -188,6 +189,7 @@ def test_noiseless_normalized_cross_correlation(
     amplitude: float,
     sample_amplitudes: tuple[float, float],
     expected_corr: float,
+    refine_doppler: bool,
 ) -> None:
     """Test correlation magnitude is scale/phase invariant and within range [0, 1].
 
@@ -200,7 +202,7 @@ def test_noiseless_normalized_cross_correlation(
         min_range_gate=PROPAGATION_SAMPLES,
         max_range_gate=PROPAGATION_SAMPLES + 1,
         tx_signal_model=modeled_tx,
-        refine_doppler=False,
+        refine_doppler=refine_doppler,
     )
     _, recorded = _recording(exp, PROPAGATION_SAMPLES)
     pulse_samples = CODE.size * SAMPLES_PER_BAUD
