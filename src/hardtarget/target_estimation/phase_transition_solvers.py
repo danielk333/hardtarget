@@ -15,7 +15,7 @@ from hardtarget.data_simulation.receiver_chain import DigitalReceiverChain
 
 
 def receiver_impulse_response(receiver: DigitalReceiverChain) -> npt.NDArray[np.float64]:
-    """Compute impulse response of a finite, real, linear-phase receiver model.
+    """Compute the causal impulse response before receiver-delay compensation.
 
     Tries all decimation phases. Keep leading zeros to retain the causal delay.
     """
@@ -24,7 +24,7 @@ def receiver_impulse_response(receiver: DigitalReceiverChain) -> npt.NDArray[np.
     for phase in range(receiver.decimation):
         impulse = np.zeros(response.size, dtype=np.complex128)
         impulse[phase] = 1
-        filtered = receiver.model(impulse)
+        filtered = receiver.causal_model(impulse)
         indices = np.arange(filtered.size) * receiver.decimation - phase
         valid = indices >= 0
         response[indices[valid]] = filtered[valid].real

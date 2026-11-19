@@ -126,7 +126,8 @@ observations = np.empty((adc_offsets.size, transition_samples.size))
 for index in range(adc_offsets.size):
     adc_signal = np.full(10 * receiver.decimation, -1, dtype=np.complex128)
     adc_signal[transition_start * receiver.decimation + index :] = 1
-    recorded = receiver.model(adc_signal)
+    # Match the causal transition response used in this inversion example
+    recorded = receiver.causal_model(adc_signal)
     observations[index] = recorded[transition_start + transition_samples.astype(int)].real
 
 rng = np.random.default_rng(124)

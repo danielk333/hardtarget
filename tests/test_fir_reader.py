@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from hardtarget.data_simulation.receiver_chain import (
+    MuPost2004Filter,
     get_impresp,
     read_fir,
     triangular_fir_chain,
@@ -55,8 +56,8 @@ def test_triangular_fir_chain(decimation: int) -> None:
         waveform[2 * decimation + input_samp_offset] = amplitude
         fraction = input_samp_offset / decimation
         expected = np.zeros(8, dtype=np.complex128)
-        expected[3] = amplitude * (1 - fraction) / decimation
-        expected[4] = amplitude * fraction / decimation
+        expected[2] = amplitude * (1 - fraction) / decimation
+        expected[3] = amplitude * fraction / decimation
         np.testing.assert_allclose(receiver.model(waveform), expected, atol=1e-15)
 
     constant = np.full(8 * decimation, amplitude)
@@ -64,3 +65,20 @@ def test_triangular_fir_chain(decimation: int) -> None:
     # sanity check
     assert receiver.decimation == decimation
     assert receiver.delay == 1
+
+
+def test_mu_fractional_delay_compensation() -> None:
+    impulse_sample = 3
+    waveform = np.zeros(7 * MuPost2004Filter.decimation, dtype=np.complex128)
+    waveform[impulse_sample * MuPost2004Filter.decimation] = 1
+    response = MuPost2004Filter.model(waveform)
+
+    assert np.argmax(np.abs(response)) == impulse_sample, "MU impulse peak shifted in time"
+    # The peak index alone cannot detect a residual fraction of a sample.
+    np.testing.assert_allclose(
+        response[:impulse_sample],
+        response[impulse_sample + 1 :][::-1],
+        atol=1e-15,
+        rtol=0,
+        err_msg="MU impulse response is asymmetric around the input impulse time",
+    )
