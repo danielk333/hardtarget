@@ -2,7 +2,8 @@
 
 The measured echo is matched against sub-sample transmit-pulse templates. A
 precision orbit file is used to get the expected range and range-rate for comparison.
-Individual TX/RX phase flips provide a separate range/range-rate estimate.
+NumPy GMF processing of the same pulse and individual TX/RX phase flips provide
+separate range/range-rate estimates.
 """
 
 from __future__ import annotations
@@ -10,8 +11,9 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import numpy.typing as npt
@@ -25,17 +27,21 @@ from spacecoords import interpolation
 from tqdm import tqdm
 
 from hardtarget import plotting
-from hardtarget.constants import ReceiverChainModel
+from hardtarget.constants import Impl
 from hardtarget.data_simulation.receiver_chain import get_reciver_chain
 from hardtarget.data_simulation.tx_model import match_pulse_code, tx_modulation_model, tx_signal_model
-from hardtarget.plotting.raw_data_plots import extract_requested_range_gates
-from hardtarget.process.utils import sample_interval_to_closest_ipp
+from hardtarget.process.configuration import get_tx_window
+from hardtarget.process.utils import aligned_ipp_bounds
 from hardtarget.target_estimation.dtft_solvers import dtft_solve
+from hardtarget.target_estimation.gmf.gmf_process import GMFProcess
+from hardtarget.target_estimation.gmf.types import GMFCfgParams
 from hardtarget.target_estimation.phase_transition_solvers import (
     fit_transition,
     phase_transition_model,
     receiver_impulse_response,
 )
+from hardtarget.target_estimation.types import MFOutArgs
+from hardtarget.types import Bounds
 from hardtarget.utils.time_conversion import time_interval_to_sample_bound, ts_from_str
 
 DEFAULT_START_TIME = "2024-07-04T10:21:17.500"
@@ -52,7 +58,10 @@ class OrbitReference:
 
 @dataclass(frozen=True)
 class PulseEstimate:
-    """Best matched-filter result for one pulse."""
+    """Best matched-filter result, with TX-referenced range and frequency
+
+    Window indices correspond to the original RX coordinates
+    """
 
     r: float
     v: float
@@ -64,11 +73,13 @@ class PulseEstimate:
     echo: npt.NDArray[np.complex128]
     template_index: int
     range_index: int
+    tx_reference_delay_samples: float = 0.0
+    tx_reference_frequency: float = 0.0
 
 
 @dataclass(frozen=True)
 class PulseData:
-    """Signals and indices retained for diagnostic plots."""
+    """Signals and indices for diagnostic plots."""
 
     signal: npt.NDArray[np.complex128]
     rx: npt.NDArray[np.complex128]
@@ -78,6 +89,7 @@ class PulseData:
     range_start: int
     tx_start: int
     tx_end: int
+    tx_position: float
 
 
 @dataclass(frozen=True)
@@ -88,7 +100,6 @@ class PhaseFlipEstimate:
     r_sigma: float
     envelope_range_rate: float
     envelope_range_rate_sigma: float
-    tx_phase_frequency: float
     tx_frequency: float
     times: npt.NDArray[np.float64]
     ranges: npt.NDArray[np.float64]
@@ -104,7 +115,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--start-time", default=DEFAULT_START_TIME, help="UTC ISO timestamp")
     parser.add_argument("--duration", type=float, default=2.5, help="Analysis interval in seconds")
     parser.add_argument("--ipp-index", type=int, default=14, help="IPP relative to the analysis interval")
-    parser.add_argument("--offset", type=int, default=0, help="Raw-data sample alignment offset")
+    parser.add_argument("--offset", type=int, default=0, help="File sample index of experiment sample zero")
+    parser.add_argument(
+        "--tx-delay",
+        type=float,
+        default=0.0,
+        help="TX position relative to ExpDef, in fractional recorded samples (positive means later)",
+    )
     parser.add_argument("--min-range-gate", type=int, default=5500)
     parser.add_argument("--max-range-gate", type=int, default=7700)
     parser.add_argument("--sub-resolution", type=int, default=15, help="Templates per range sample")
@@ -201,9 +218,11 @@ def make_templates(
     code_index: int,
     count: int,
     source: str,
+    tx_delay: float = 0.0,
 ) -> npt.NDArray[np.complex128]:
-    tx_start = int(exp_def.t_tx_start_usec / exp_def.t_samp_usec)
-    tx_end = int(exp_def.t_tx_end_usec / exp_def.t_samp_usec)
+    tx_start, tx_end = get_tx_window(
+        exp_def, GMFCfgParams(tx_delay=tx_delay, range_gate_sub_resolution=count)
+    )
     if source == "measured":
         # Interpolate before cropping!
         stencil = np.zeros(signal.size, dtype=bool)
@@ -214,16 +233,20 @@ def make_templates(
             sub_resolution=count,
             filt=exp_def.fir_filter,
         )[stencil]
-    return tx_signal_model(
-        code=exp_def.code[code_index],
-        baud_length_usec=exp_def.baud_length_usec,
-        t_samp_usec=exp_def.t_samp_usec,
-        ipp_samps=exp_def.ipp_samps,
-        read_length=tx_end - tx_start,
-        sub_resolution=count,
-        bandwidth=None,
-        filt=exp_def.fir_filter,
-    )
+    elif source == "model":
+        return tx_signal_model(
+            code=exp_def.code[code_index],
+            baud_length_usec=exp_def.baud_length_usec,
+            t_samp_usec=exp_def.t_samp_usec,
+            ipp_samps=exp_def.ipp_samps,
+            read_length=signal.size,
+            start_samp=exp_def.t_tx_start_usec / exp_def.t_samp_usec + tx_delay,
+            sub_resolution=count,
+            bandwidth=None,
+            filt=exp_def.fir_filter,
+        )[tx_start:tx_end]
+    else:
+        raise ValueError(f"{source} dont exist yo")
 
 
 def estimate_pulse_phase_flips(
@@ -234,6 +257,7 @@ def estimate_pulse_phase_flips(
     exp_def: ExpDef,
     matched_frequency: float,
     template_source: str,
+    matched_reference_frequency: float = 0.0,
 ) -> PhaseFlipEstimate:
     """Fit three samples at each transition, then fit their propagation delays.
 
@@ -258,24 +282,30 @@ def estimate_pulse_phase_flips(
     # near sample 1, and we can add one sample on either side to better constrain the inversion.
     offset_limits = (-response_delay, 2 - response_delay)
     margin = int(np.ceil(impulse_response.size / decimation)) + 1
-    plateaus = transition_mask(code, samples_per_baud, data.tx.size, margin=margin)
 
-    # The high-SNR TX phase droop is linear in the pulse model. A measured
-    # template contains that slope, so its matched frequency is RX minus TX.
-    # A modeled template gives the raw RX frequency directly.
-    tx_phase = np.unwrap(np.angle(data.tx[plateaus] * code_samples[plateaus]))
-    _, tx_phase_slope = np.polynomial.polynomial.polyfit(times[plateaus], tx_phase, 1)
-    tx_phase_frequency = tx_phase_slope / (2 * np.pi)
-    # TX is a different signal from the RX sweep. Refine its phase-droop
-    # frequency on the plateaus, using the phase fit to select the main lobe.
-    half_lobe = 0.5 / (times[-1] - times[0])
+    # This is candidate method to determine the TX pulse frequency offset
+    # TODO: this should be moved into the package
+    plateaus = transition_mask(
+        code, samples_per_baud, data.tx.size, data.tx_position - data.tx_start, margin=margin
+    )
+    # TX is already near baseband. Search offsets that rotate the phase by
+    # at most half a cycle across the span of the usable TX samples
+    sample_indices = np.flatnonzero(plateaus)
+    if sample_indices.size < 2:
+        raise ValueError("At least two TX plateau samples are needed to estimate frequency offset")
+    half_width_hz = sample_rate / (2 * (sample_indices[-1] - sample_indices[0]))
     _, tx_frequency, _ = dtft_solve(
         data.tx[plateaus] * code_samples[plateaus],
         sample_rate,
-        (tx_phase_frequency - half_lobe, tx_phase_frequency + half_lobe),
-        sample_indices=np.flatnonzero(plateaus),
+        (-half_width_hz, half_width_hz),
+        sample_indices=sample_indices,
     )
-    rx_frequency = matched_frequency + (tx_frequency if template_source == "measured" else 0)
+    # if we got matched filter frequency (i.e. doppler) using the observed tx we already compensated for tx drift,
+    # so we add tx frequency to get back the actual frequency that the rx pulse has (not doppler!)
+    # but if we used the simulated pulse we compensate with that pulses frequency (usually = 0)
+    rx_frequency = matched_frequency + (
+        tx_frequency if template_source == "measured" else matched_reference_frequency
+    )
 
     def normalize_envelope(
         signal: npt.NDArray[np.complex128],
@@ -353,16 +383,17 @@ def estimate_pulse_phase_flips(
     inverse_sigmas = 1 / np.sqrt(range_variances[used])
     weighted_theory = theory[used] * inverse_sigmas[:, None]
     coarse_range = constants.c * propagation_time
-    parameters = np.linalg.lstsq(weighted_theory, (ranges[used] - coarse_range) * inverse_sigmas, rcond=None)[
-        0
-    ]
+    parameters = np.linalg.lstsq(
+        weighted_theory,
+        (ranges[used] - coarse_range) * inverse_sigmas,
+        rcond=None,
+    )[0]
     covariance = np.linalg.inv(weighted_theory.T @ weighted_theory)
     return PhaseFlipEstimate(
         r=float(coarse_range + parameters[0]),
         r_sigma=float(np.sqrt(covariance[0, 0])),
         envelope_range_rate=float(-parameters[1]),
         envelope_range_rate_sigma=float(np.sqrt(covariance[1, 1])),
-        tx_phase_frequency=float(tx_phase_frequency),
         tx_frequency=float(tx_frequency),
         times=scattering_times,
         ranges=ranges,
@@ -423,11 +454,18 @@ def estimate_pulse(
     max_range_gate: int,
     sample_rate: float,
     carrier: float,
+    tx_reference: PulseEstimate | None = None,
 ) -> PulseEstimate:
     """Search range offsets and estimate Doppler at every offset."""
+    # normalize template before comparing matched-filter outputs
+    # TODO: this is maybe the thing we will change in GMF - if we do, change here to!
+    templates = templates / np.sqrt(np.sum(np.abs(templates) ** 2, axis=0))[None, :]
     count = templates.shape[1]
-    base_gates = np.arange(min_range_gate, max_range_gate - templates.shape[0])
-    range_gates = np.arange(min_range_gate, max_range_gate - templates.shape[0], 1.0 / count)
+    base_gates = np.arange(min_range_gate, max_range_gate - templates.shape[0] + 1)
+    tx_delay_samples = 0.0 if tx_reference is None else tx_reference.r * sample_rate / constants.c
+    tx_frequency = 0.0 if tx_reference is None else tx_reference.frequency
+
+    range_gates = (base_gates[:, None] + np.arange(count)[None, :] / count).ravel() - tx_delay_samples
     fft_length = 2 ** (int(np.log2(templates.shape[0])) + 2)
     fft_frequencies = fftshift(fftfreq(fft_length, d=1.0 / sample_rate))
     bin_width = fft_frequencies[1] - fft_frequencies[0]
@@ -453,6 +491,9 @@ def estimate_pulse(
                 progress.update()
 
     best = int(np.argmax(power))
+    # Both observables must use the same TX reference. With a modeled pulse,
+    # the independent fit to observed TX supplies its delay and phase slope.
+    frequencies -= tx_frequency
     base_index, offset_index = divmod(best, count)
     echo = rx[base_index : base_index + templates.shape[0]]
     return PulseEstimate(
@@ -466,12 +507,65 @@ def estimate_pulse(
         echo=np.asarray(echo, dtype=np.complex128),
         template_index=offset_index,
         range_index=base_index,
+        tx_reference_delay_samples=tx_delay_samples,
+        tx_reference_frequency=tx_frequency,
     )
 
 
 def normalized(signal: npt.NDArray[np.complex128]) -> npt.NDArray[np.complex128]:
     scale = np.max(np.abs(signal))
     return signal / scale if scale else signal
+
+
+def plot_gmf_comparison(
+    estimate: PulseEstimate,
+    reference: OrbitReference,
+    gmf_ranges: npt.NDArray[np.float64],
+    gmf: MFOutArgs,
+    sample_rate: float,
+    carrier: float,
+) -> plt.Figure:
+    """Compare searches using the example's TX reference"""
+    ranges = gmf_ranges - estimate.tx_reference_delay_samples * constants.c / sample_rate
+    rates = gmf.range_rate_grid[0] - estimate.tx_reference_frequency * constants.c / carrier
+    power_peak = int(np.argmax(gmf.mf_response_grid[0]))
+    snr_peak = int(np.argmax(gmf.snr_grid[0]))
+
+    pwr_db = np.full_like(estimate.power, np.nan)
+    pwr_db = 10 * np.log10(estimate.power[estimate.power > 0])
+    _mf = gmf.mf_response_grid[0]
+    gmf_db = np.full_like(_mf, np.nan)
+    gmf_db = 10 * np.log10(_mf[_mf > 0])
+
+    fig, axes = plt.subplots(3, 1, sharex=True, figsize=(10, 9), constrained_layout=True)
+    axes[0].plot(
+        estimate.range_gates * constants.c / sample_rate * 1e-3,
+        pwr_db,
+        label="Example",
+    )
+    axes[0].plot(
+        ranges * 1e-3,
+        gmf_db,
+        linestyle="--",
+        label="NumPy GMF",
+    )
+    axes[1].plot(
+        estimate.range_gates * constants.c / sample_rate * 1e-3,
+        estimate.frequencies * constants.c / carrier,
+        label="Example",
+    )
+    axes[1].plot(ranges * 1e-3, rates, linestyle="--", label="NumPy GMF")
+    axes[1].axhline(reference.v, color="tab:red", linestyle="--", label="Orbit rate")
+    axes[2].plot(ranges * 1e-3, gmf.snr_grid[0], label="NumPy GMF SNR")
+    for axis in axes:
+        axis.axvline(reference.r * 1e-3, color="tab:red", linestyle="--", label="Orbit range")
+        axis.axvline(ranges[power_peak] * 1e-3, color="tab:orange", linestyle=":", label="GMF power peak")
+        axis.axvline(ranges[snr_peak] * 1e-3, color="tab:green", linestyle="-.", label="GMF SNR peak")
+        axis.legend()
+    axes[0].set(ylabel="Matched power (dB)", title="Same pulse and TX reference: example vs NumPy GMF")
+    axes[1].set_ylabel("Two-way range rate (m/s)")
+    axes[2].set(xlabel="Two-way range (km)", ylabel="SNR (linear)")
+    return fig
 
 
 def plot_diagnostics(
@@ -481,6 +575,7 @@ def plot_diagnostics(
     carrier: float,
     code: npt.NDArray[np.floating],
     samples_per_baud: int,
+    template_tx_start: float,
 ) -> list[plt.Figure]:
     """Create summary plots for the range search and best match."""
     ranges_km = estimate.range_gates * constants.c * 1e-3 / sample_rate
@@ -503,15 +598,18 @@ def plot_diagnostics(
 
     fft_length = 2 ** (int(np.log2(estimate.echo.size)) + 2)
     spectrum = fftshift(fft(estimate.echo * np.conj(estimate.template), n=fft_length))
-    spectrum_frequencies = fftshift(fftfreq(fft_length, d=1.0 / sample_rate))
+    spectrum_frequencies = (
+        fftshift(fftfreq(fft_length, d=1.0 / sample_rate)) - estimate.tx_reference_frequency
+    )
     axes[2].plot(spectrum_frequencies * 1e-3, np.abs(spectrum), color="tab:purple")
     axes[2].axvline(estimate.frequency * 1e-3, color="tab:orange", linestyle="--")
     axes[2].set(xlabel="Doppler frequency (kHz)", ylabel="Magnitude", title="Decoded echo spectrum")
 
-    phase = np.exp(-2j * np.pi * estimate.frequency * np.arange(estimate.echo.size) / sample_rate)
+    template_frequency = estimate.frequency + estimate.tx_reference_frequency
+    phase = np.exp(-2j * np.pi * template_frequency * np.arange(estimate.echo.size) / sample_rate)
     compensated = normalized(estimate.echo * phase)
     template = normalized(estimate.template)
-    mask = transition_mask(code, samples_per_baud, template.size)
+    mask = transition_mask(code, samples_per_baud, template.size, template_tx_start)
     masked_samples = np.flatnonzero(~mask)
 
     fig_match, axes = plt.subplots(2, 1, sharex=True, figsize=(10, 6), constrained_layout=True)
@@ -595,6 +693,9 @@ def plot_full_diagnostics(
     sub_resolution: int,
     sample_rate: float,
     carrier: float,
+    tx_frequency: float,
+    template_source: str,
+    tx_delay: float = 0.0,
 ) -> list[plt.Figure]:
     """Template, phase, raw-signal, and true-match plots."""
     figures: list[plt.Figure] = []
@@ -605,30 +706,47 @@ def plot_full_diagnostics(
     for index, color in enumerate(colors):
         axes[0].plot(data.templates[:, index].real, color=color, alpha=0.8)
         axes[1].plot(data.measured_templates[:, index].real, color=color, alpha=0.8)
-    axes[0].set_title("Analytic templates across sub-sample offsets")
+    axes[0].set_title("Selected templates across sub-sample offsets")
     axes[1].set_title("Measured templates across sub-sample offsets")
     axes[1].set_xlabel("Sample")
     for axis in axes:
         axis.set_ylabel("In-phase amplitude")
     figures.append(fig)
 
-    phase = np.unwrap(2 * np.angle(data.tx)) / 2
-    window = max(1, 5 * int(exp_def.baud_length_usec * 1e-6 * sample_rate))
-    padded = np.pad(phase, (window // 2, window - 1 - window // 2), mode="edge")
-    smooth_phase = np.convolve(padded, np.ones(window) / window, mode="valid")
-
-    comp_tx = np.exp(-1j * phase) * data.tx
+    # Use the same decoded plateau samples and time indices as the TX DTFT solve.
+    receiver = get_reciver_chain(exp_def.fir_filter)
+    margin = int(np.ceil(receiver_impulse_response(receiver).size / receiver.decimation)) + 1
+    samples_per_baud = round(exp_def.baud_length_usec / exp_def.t_samp_usec)
+    plateaus = transition_mask(
+        code, samples_per_baud, data.tx.size, data.tx_position - data.tx_start, margin=margin
+    )
+    code_samples = np.repeat(code, samples_per_baud)[: data.tx.size]
+    times = np.arange(data.tx.size) / sample_rate
+    decoded = data.tx[plateaus] * code_samples[plateaus]
+    half_width = 2 * sample_rate / data.tx.size
+    frequencies = np.linspace(tx_frequency - half_width, tx_frequency + half_width, 801)
+    response = np.exp(-2j * np.pi * frequencies[:, None] * times[plateaus]) @ decoded
+    peak_response = np.sum(decoded * np.exp(-2j * np.pi * tx_frequency * times[plateaus]))
+    relative_power = np.abs(response) ** 2 / np.abs(peak_response) ** 2
+    constant_phase = np.angle(peak_response)
+    comp_tx = data.tx * np.exp(-1j * (constant_phase + 2 * np.pi * tx_frequency * times))
 
     fig, ax = plt.subplots(figsize=(10, 4), constrained_layout=True)
     ax.plot(data.tx.real, label="Measured tx")
-    ax.plot(comp_tx.real, label="Phase compensated tx")
+    ax.plot(comp_tx.real, label="TX frequency and constant phase compensated")
     ax.legend()
     figures.append(fig)
 
     fig, ax = plt.subplots(figsize=(10, 4), constrained_layout=True)
-    ax.plot(phase, alpha=0.55, label="Measured phase")
-    ax.plot(smooth_phase, "--", linewidth=2, label="Smoothed phase")
-    ax.set(title="Transmit-pulse phase", xlabel="Sample", ylabel="Unwrapped phase (rad)")
+    ax.plot(frequencies, 10 * np.log10(np.maximum(relative_power, np.finfo(float).tiny)), label="TX DTFT")
+    ax.axvline(
+        tx_frequency, color="tab:orange", linestyle="--", label=f"DTFT estimate: {tx_frequency:.3f} Hz"
+    )
+    ax.set(
+        title="Decoded transmit-pulse frequency",
+        xlabel="Frequency (Hz)",
+        ylabel="Power relative to peak (dB)",
+    )
     ax.legend()
     figures.append(fig)
 
@@ -636,28 +754,39 @@ def plot_full_diagnostics(
         plot_signal_chain(
             estimate.template,
             estimate.echo,
-            estimate.frequency,
+            estimate.frequency + estimate.tx_reference_frequency,
             sample_rate,
             "Signal chain at the estimated range and Doppler",
         )
     )
 
-    true_gate = reference.r / constants.c * sample_rate
-    true_range_index = int(true_gate) - min_range_gate - 1
-    true_template_index = int((true_gate - min_range_gate - 1 - true_range_index) * sub_resolution)
-    true_offset = true_template_index / sub_resolution
-    true_template = tx_signal_model(
-        code=code,
-        baud_length_usec=exp_def.baud_length_usec,
-        t_samp_usec=exp_def.t_samp_usec,
-        ipp_samps=exp_def.ipp_samps,
-        read_length=data.tx.size,
-        sub_resolution=np.array([true_offset]),
-        bandwidth=None,
-        filt=ReceiverChainModel.b414d15_gaus,
-    )[:, 0]
-    true_echo = data.rx[true_range_index : true_range_index + data.tx.size]
-    true_doppler = reference.v * carrier / constants.c
+    true_gate = reference.r / constants.c * sample_rate + estimate.tx_reference_delay_samples
+    true_coarse_gate = int(np.floor(true_gate))
+    true_range_index = true_coarse_gate - min_range_gate
+    true_offset = true_gate - true_coarse_gate
+    tx_window_start, tx_window_end = get_tx_window(
+        exp_def, GMFCfgParams(tx_delay=tx_delay, range_gate_sub_resolution=sub_resolution)
+    )
+    if template_source == "measured":
+        stencil = np.zeros(data.signal.size, dtype=bool)
+        stencil[tx_window_start:tx_window_end] = True
+        true_template = tx_modulation_model(
+            data.signal, stencil, sub_resolution=np.array([true_offset]), filt=exp_def.fir_filter
+        )[stencil, 0]
+    else:
+        true_template = tx_signal_model(
+            code=code,
+            baud_length_usec=exp_def.baud_length_usec,
+            t_samp_usec=exp_def.t_samp_usec,
+            ipp_samps=exp_def.ipp_samps,
+            read_length=data.signal.size,
+            start_samp=data.tx_position,
+            sub_resolution=np.array([true_offset]),
+            bandwidth=None,
+            filt=exp_def.fir_filter,
+        )[tx_window_start:tx_window_end, 0]
+    true_echo = data.rx[true_range_index : true_range_index + true_template.size]
+    true_doppler = reference.v * carrier / constants.c + estimate.tx_reference_frequency
     figures.append(
         plot_signal_chain(
             true_template,
@@ -668,7 +797,7 @@ def plot_full_diagnostics(
         )
     )
 
-    echo_sample = sample_rate * reference.r / constants.c + data.tx_start
+    echo_sample = sample_rate * reference.r / constants.c + data.tx_position
     fig, axes = plt.subplots(2, 1, figsize=(11, 7), constrained_layout=True)
     cropped = data.signal[data.range_start : data.range_start + data.rx.size]
     axes[0].plot(cropped.real, label="I")
@@ -692,16 +821,20 @@ def transition_mask(
     code: npt.NDArray[np.floating],
     samples_per_baud: int,
     length: int,
+    pulse_start: float,
     margin: int = 1,
 ) -> npt.NDArray[np.bool_]:
-    """Mask code transitions at the selected template's fractional offset."""
-    mask = np.ones(length, dtype=bool)
-    mask[:margin] = False
-    mask[-margin:] = False
+    """Keep samples on code plateaus, with pulse_start relative to this array."""
+    samples = np.arange(length)
+    pulse_end = pulse_start + len(code) * samples_per_baud
+    mask = (samples >= pulse_start + margin) & (samples < pulse_end - margin)
     flips = np.flatnonzero(np.diff(code) != 0) + 1
     for flip in flips:
-        centre = flip * samples_per_baud
-        mask[max(0, centre - margin) : min(length, centre + margin + 1)] = False
+        # Center the mask on the nearest recorded sample.
+        centre = int(np.floor(pulse_start + flip * samples_per_baud + 0.5))
+        first = centre - margin
+        end = centre + margin + 1
+        mask[max(0, first) : max(0, end)] = False
     return mask
 
 
@@ -727,7 +860,10 @@ def main() -> None:
         sample_rate=reader.exp_def.sample_rate,
         relative_time=False,
     )
-    bounds = sample_interval_to_closest_ipp(request, reader.exp_def.ipp_samps)
+    ipp = reader.exp_def.ipp_samps
+    bounds = aligned_ipp_bounds(
+        Bounds(*reader.bounds(reader.exp_def.rx_channels[0])), ipp, args.offset, request
+    )
     raw = reader.read(
         channel=reader.exp_def.rx_channels,
         start_sample=bounds.start + args.offset,
@@ -742,24 +878,42 @@ def main() -> None:
         )
     signal = np.asarray(pulses[args.ipp_index], dtype=np.complex128)
 
-    tx_start = int(reader.exp_def.t_tx_start_usec / reader.exp_def.t_samp_usec)
-    tx_end = int(reader.exp_def.t_tx_end_usec / reader.exp_def.t_samp_usec)
+    tx_position = reader.exp_def.t_tx_start_usec / reader.exp_def.t_samp_usec + args.tx_delay
+    tx_start = int(np.floor(tx_position))
+    tx_end = tx_start + int(
+        (reader.exp_def.t_tx_end_usec - reader.exp_def.t_tx_start_usec) / reader.exp_def.t_samp_usec
+    )
+    tx_window_start, _ = get_tx_window(
+        reader.exp_def,
+        GMFCfgParams(tx_delay=args.tx_delay, range_gate_sub_resolution=args.sub_resolution),
+    )
     tx = signal[tx_start:tx_end]
-    range_start, range_end = extract_requested_range_gates(
-        args.min_range_gate, args.max_range_gate, "sample", reader.exp_def
-    )
+    range_start = tx_window_start + args.min_range_gate
+    range_end = tx_window_start + args.max_range_gate
     rx = signal[range_start:range_end]
-    first_ipp = request.start // reader.exp_def.ipp_samps
+    first_ipp = bounds.start // reader.exp_def.ipp_samps
     code_index = select_code(tx, reader.exp_def, first_ipp + args.ipp_index, args.code_source)
-    templates = make_templates(tx, reader.exp_def, code_index, args.sub_resolution, args.template)
-    measured_templates = tx_modulation_model(
-        tx,
-        np.ones(tx.size, dtype=bool),
-        sub_resolution=args.sub_resolution,
+
+    model_templates = make_templates(
+        signal,
+        reader.exp_def,
+        code_index,
+        args.sub_resolution,
+        "model",
+        tx_delay=args.tx_delay,
     )
+    measured_templates = make_templates(
+        signal,
+        reader.exp_def,
+        code_index,
+        args.sub_resolution,
+        "measured",
+        tx_delay=args.tx_delay,
+    )
+    templates = measured_templates if args.template == "measured" else model_templates
 
     sample_rate = float(reader.exp_def.sample_rate)
-    pulse_sample = bounds.start + args.offset + args.ipp_index * reader.exp_def.ipp_samps
+    pulse_sample = bounds.start + args.ipp_index * reader.exp_def.ipp_samps
     pulse_epoch = reader.epoch_bounds.ts_start_usec * 1e-6 + pulse_sample / sample_rate
     reference_ranges, reference_rates = orbit_references(radar, orbit, np.array([pulse_epoch]))
     reference = OrbitReference(
@@ -767,19 +921,94 @@ def main() -> None:
         v=reference_rates[0],
     )
     carrier = args.radar_frequency_mhz * 1e6
-    estimate = estimate_pulse(rx, templates, args.min_range_gate, args.max_range_gate, sample_rate, carrier)
+    if args.template == "model":
+        # we do this for debugging: tx_delay is used for the model but we need the observed
+        # reference values for the plots and debug outputs 
+        margin = round(reader.exp_def.baud_length_usec / reader.exp_def.t_samp_usec)
+        first = max(0, tx_start - margin)
+        last = min(signal.size, tx_end + margin)
+        tx_reference = estimate_pulse(
+            signal[first:last],
+            model_templates,
+            first - tx_window_start,
+            last - tx_window_start,
+            sample_rate,
+            carrier,
+        )
+        print(
+            f"Observed TX relative to configured model: {tx_reference.r * sample_rate / constants.c:.6f} samples, "
+            f"{tx_reference.frequency:.6f} Hz"
+        )
+    estimate = estimate_pulse(
+        rx,
+        templates,
+        args.min_range_gate,
+        args.max_range_gate,
+        sample_rate,
+        carrier,
+    )
     print(f"Range:      {estimate.r / 1e3:.3f} km ({estimate.r - reference.r:+.1f} m)")
     print(f"Range rate: {estimate.v:.3f} m/s ({estimate.v - reference.v:+.3f} m/s)")
+
+    # Run selected pulse through the actual processing chain, as in the
+    # recovery tests
+    epoch_start_usec = reader.epoch_bounds.ts_start_usec + pulse_sample * reader.exp_def.t_samp_usec
+    pulse_reader = SimpleNamespace(
+        exp_def=replace(
+            reader.exp_def,
+            code=reader.exp_def.code[[code_index]],
+            radar_frequency=args.radar_frequency_mhz,
+            rx_channels=["pulse"],
+            tx_channel="pulse",
+        ),
+        cache_state=False,
+        epoch_bounds=(
+            epoch_start_usec,
+            epoch_start_usec + signal.size * reader.exp_def.t_samp_usec,
+        ),
+        read=lambda channel, start, length: signal[start : start + length].copy(),
+        pointing=lambda start: reader.pointing(pulse_sample + args.offset + start),
+    )
+    gmf_config = GMFCfgParams(
+        n_ipp=1,
+        tx_delay=args.tx_delay,
+        min_range_gate=args.min_range_gate,
+        # The examples maximum bounds the RX window while GMF bounds the lags
+        max_range_gate=args.max_range_gate - templates.shape[0] + 1,
+        range_gate_sub_resolution=args.sub_resolution,
+        frequency_decimation=1,
+        min_acceleration=0,
+        max_acceleration=0,
+        refine_doppler=True,
+        tx_signal_model=args.template == "model",
+    )
+    gmf_process = GMFProcess(gmf_config, pulse_reader, impl=Impl.numpy)
+    gmf_variables = gmf_process.stack_vars([gmf_process.analyse_ipps(0)])
+    gmf = gmf_process.generate_output(
+        gmf_variables, 0, pulse_reader.exp_def, gmf_config, gmf_process.pro_params
+    )
+    for label, peak in (
+        ("power", int(np.argmax(gmf.mf_response_grid[0]))),
+        ("SNR", int(np.argmax(gmf.snr_grid[0]))),
+    ):
+        gmf_range = gmf_process.pro_params.ranges[peak]
+        gmf_rate = gmf.range_rate_grid[0, peak]
+        print(
+            f"GMF {label} peak: "
+            f"{gmf_range / 1e3:.6f} km ({gmf_range - reference.r:+.1f} m), "
+            f"{gmf_rate:.3f} m/s ({gmf_rate - reference.v:+.3f} m/s)"
+        )
 
     data = PulseData(
         signal=signal,
         rx=rx,
         tx=tx,
-        templates=make_templates(tx, reader.exp_def, code_index, args.sub_resolution, "model"),
+        templates=templates,
         measured_templates=measured_templates,
         range_start=range_start,
         tx_start=tx_start,
         tx_end=tx_end,
+        tx_position=tx_position,
     )
     receiver = get_reciver_chain(reader.exp_def.fir_filter)
     phase_flips = estimate_pulse_phase_flips(
@@ -790,15 +1019,13 @@ def main() -> None:
         reader.exp_def,
         estimate.frequency,
         args.template,
+        matched_reference_frequency=estimate.tx_reference_frequency,
     )
     print(
         f"Phase-flip range: {phase_flips.r / 1e3:.6f} km "
         f"({phase_flips.r - reference.r:+.1f} m), statistical sigma={phase_flips.r_sigma:.2f} m"
     )
-    print(
-        f"TX phase frequency: linear fit {phase_flips.tx_phase_frequency:.6f} Hz; "
-        f"DTFT {phase_flips.tx_frequency:.6f} Hz"
-    )
+    print(f"TX frequency: DTFT {phase_flips.tx_frequency:.6f} Hz")
     print(f"Accepted phase flips: {np.count_nonzero(phase_flips.used)}/{phase_flips.used.size}")
     print(
         f"Range rate from flip timing: {phase_flips.envelope_range_rate:.1f} m/s "
@@ -806,8 +1033,10 @@ def main() -> None:
         f"statistical sigma={phase_flips.envelope_range_rate_sigma:.1f} m/s"
     )
 
-    samples_per_baud = int(round(reader.exp_def.baud_length_usec / reader.exp_def.t_samp_usec))
-    template_offsets = np.linspace(0.0, 1.0, num=args.sub_resolution)
+    samples_per_baud = round(reader.exp_def.baud_length_usec / reader.exp_def.t_samp_usec)
+    # The winning template begins in the padded window and has an additional
+    # fractional shift from the range search.
+    template_tx_start = tx_position - tx_window_start + estimate.template_index / args.sub_resolution
     figures = plot_diagnostics(
         estimate,
         reference,
@@ -815,8 +1044,12 @@ def main() -> None:
         carrier,
         reader.exp_def.code[code_index],
         samples_per_baud,
+        template_tx_start,
     )
     figures.append(plot_phase_flips(phase_flips, reference, estimate))
+    figures.append(
+        plot_gmf_comparison(estimate, reference, gmf_process.pro_params.ranges, gmf, sample_rate, carrier)
+    )
     if args.diagnostics == "full":
         figures.extend(
             plot_full_diagnostics(
@@ -829,6 +1062,9 @@ def main() -> None:
                 args.sub_resolution,
                 sample_rate,
                 carrier,
+                phase_flips.tx_frequency,
+                args.template,
+                tx_delay=args.tx_delay,
             )
         )
     if args.rti:
@@ -838,11 +1074,13 @@ def main() -> None:
             reader,
             start_time=args.start_time,
             end_time=end_dt.strftime(DATETIME_FORMAT)[:-3],
-            start_range_gate=args.min_range_gate,
-            end_range_gate=args.max_range_gate,
+            start_range_gate=args.min_range_gate + tx_window_start - tx_position,
+            end_range_gate=args.max_range_gate + tx_window_start - tx_position,
             range_gate_unit="sample",
             axis_units=True,
             log=True,
+            samp_offset=args.offset,
+            tx_delay=args.tx_delay,
         )
         ax.set_title("Range-time intensity")
         figures.append(fig)
