@@ -133,8 +133,6 @@ def test_echo(plot, impl: Impl):
         no_target_filter = np.invert(target_filter)
 
         obs_range_rate = (out.best_doppler / (exp.radar_frequency * 1e6)) * scipy.constants.c
-        t_offset_usec = exp.t_rx_start_usec - exp.t_tx_start_usec
-        obs_range = (out.max_corr_delay * exp.t_samp_usec + t_offset_usec) * 1e-6 * scipy.constants.c
 
         t_v = np.arange(out.max_corr.shape[0]) * exp.t_ipp_usec * cfg.n_ipp * 1e-6
         pos, vel = model_trajectory(t_v)
@@ -167,8 +165,12 @@ def test_echo(plot, impl: Impl):
         assert obs_range_rate[target_filter] == pytest.approx(target_range_rate[target_filter], abs=15), (
             f"Mean range rate diff: {np.mean(np.abs(target_range_rate[target_filter] - obs_range_rate[target_filter]))} m/s"
         )
-        assert obs_range[target_filter] == pytest.approx(target_range[target_filter], rel=1000), (
-            f"Mean range diff: {np.mean(np.abs(target_range[target_filter] - obs_range[target_filter]))} m"
+        # The simulator truncates the propagation delay to a whole sample so make sure we can
+        # recover within that resolution
+        expected_delays = np.floor(tx_rx_samps).astype(np.int64) - cfg.min_range_gate
+        np.testing.assert_array_equal(
+            out.max_corr_delay[target_filter],
+            expected_delays[target_filter],
         )
 
 
