@@ -20,7 +20,6 @@ from mpl_toolkits.mplot3d import Axes3D
 from pyant.plotting import gain_heatmap
 from radardef.tools.mpi_tools import CommBar, get_mpi
 from radardef.types import BeamType, EiscatUHFLocation
-from scipy import constants
 from spacecoords import frames, interpolation, linalg, spherical
 
 from hardtarget import load_analysed_data, target_estimation
@@ -28,41 +27,22 @@ from hardtarget.analyse import echo_search
 from hardtarget.constants import TargetEstimationMethod
 from hardtarget.echo_search.types import EchoSearchCfgParams, EchoSearchOutArgs, EchoSearchProParams
 from hardtarget.plotting.echo_search_plot import plot_echo_search
-from hardtarget.process.utils import sample_interval_to_closest_ipp
 from hardtarget.target_estimation.dpt.dpt_process import DPTProcess
 from hardtarget.target_estimation.dpt.types import DPTCfgParams
 from hardtarget.target_estimation.gmf.gmf_process import GMFProcess
 from hardtarget.target_estimation.gmf.types import GMFCfgParams
 from hardtarget.target_estimation.trajectory_fitting import fit_trajectory
 from hardtarget.target_estimation.types import MFOutArgs
-from hardtarget.types import Bounds, CfgParams, ExpDef, ProParams
-from hardtarget.utils.time_conversion import time_interval_to_sample_bound
+from hardtarget.types import CfgParams, ExpDef, ProParams
+from hardtarget.utils.light_time import solve_light_time
 from tests.precision_orbit.utils import cdse
 from tests.precision_orbit.utils.dt_standard import str_to_dt
-
-
-# Sky temp specifics
-def missing_dependency(name):
-    def _fail(*args, **kwargs):
-        raise ImportError(f"'{name}' is required for this feature, but it is not installed.")
-
-    return _fail
-
-
-try:
-    from astropy.time import Time, TimeDelta
-    from pygdsm import GlobalSkyModel16
-    from radardef.tools import sky_temperature
-except ImportError:
-    Time = TimeDelta = missing_dependency("astropy")
-    GlobalSkyModel16 = missing_dependency("pygdsm")
-    sky_temperature = missing_dependency("pygdsm/astropy")
 
 
 gmf_cfg = GMFCfgParams(
     n_ipp=1,
     ipp_offset=0,
-    samp_offset=3,
+    samp_offset=0,
     min_range_gate=5500,
     max_range_gate=6000,
     min_acceleration=0,
@@ -80,7 +60,7 @@ gmf_cfg = GMFCfgParams(
 dpt_cfg = DPTCfgParams(
     n_ipp=2,
     ipp_offset=0,
-    samp_offset=3,
+    samp_offset=0,
     min_range_gate=4000,
     max_range_gate=8000,
     min_acceleration=0,
@@ -95,7 +75,7 @@ dpt_cfg = DPTCfgParams(
 echo_search_cfg = EchoSearchCfgParams(
     n_ipp=1,
     ipp_offset=0,
-    samp_offset=3,
+    samp_offset=0,
     min_range_gate=4000,
     max_range_gate=8000,
     range_gate_step=1,
@@ -118,8 +98,8 @@ def test_verify_analysis_orbit_data(
     snrdb_limit: float,
     include_xcorr=False,
     true_snr=False,
-    sky_temp=False,
     progress=False,
+    output_dir=None,
 ):
 
     SAT, COPERNICUS_USR, COPERNICUS_PWD, MEASUREMENT, ORBIT, IMPL = data_params
@@ -136,14 +116,17 @@ def test_verify_analysis_orbit_data(
     if SAT == "2B":
         start_time = str_to_dt("2024-07-04T10:21:13.350")
         end_time = str_to_dt("2024-07-04T10:21:21.000")
+        # NOTE: For quick debugging
+        # start_time = str_to_dt("2024-07-04T10:21:18.000")
+        # end_time = str_to_dt("2024-07-04T10:21:19.000")
     else:
         start_time = str_to_dt("2024-12-09T15:29:57.000")
         end_time = str_to_dt("2024-12-09T15:30:08.000")
         cfg = cfg.copy(min_range_gate=10000, max_range_gate=12000, samp_offset=0)
 
     # get precision orbit data to interpolate
-    data_id = cdse.get_orbit_data_id(SAT, start_time, end_time)
     if not orb_file.exists():
+        data_id = cdse.get_orbit_data_id(SAT, start_time, end_time)
         access_token = cdse.generate_token(COPERNICUS_USR, COPERNICUS_PWD)
         cdse.download_orbit_data(
             data_id=data_id,
@@ -195,9 +178,9 @@ def test_verify_analysis_orbit_data(
 
     if include_xcorr:
         echo_search_dir = Path(tmp_dir.name) / "echo_search"
-        echo_results = echo_search(
+        echo_search(
             data=reader,
-            config=echo_search_cfg,
+            config=echo_search_cfg.copy(tx_delay=cfg.tx_delay, samp_offset=cfg.samp_offset),
             output=echo_search_dir,
             start_time=start_time,
             end_time=end_time,
@@ -226,17 +209,18 @@ def test_verify_analysis_orbit_data(
     # The parameter reference is always at the integration start
     t_analysed = out.epoch_us * 1e-6 + out.t
 
-    # First estimate the outward light time from the position at transmission.
-    orbit_at_transmission = interpolated_satellite_pos.get_state(t_analysed)
-    approximate_one_way_range_m = np.linalg.norm(
-        orbit_at_transmission[:3, :] - radar_station.ecef[:, None], axis=0
-    )
+    def outward_separation(scattering_epochs):
+        # Use the monostatic approximation with the station fixed in ECEF.
+        orbit_at_scattering = interpolated_satellite_pos.get_state(scattering_epochs)
+        return np.linalg.norm(orbit_at_scattering[:3, :] - radar_station.ecef[:, None], axis=0)
+
+    outward_delay_s = solve_light_time(t_analysed, outward_separation, transmission=True)
 
     # Evaluate the orbit at the corresponding scattering time, while keeping
     # the measurement timestamps at the integration start (monostatic geometry).
     # I.e. we estimate the parameters for a transmitted reference time t0 but this corresponds to
     # the parameters of the object at scattering time t0 + LT
-    scattering_times = t_analysed + approximate_one_way_range_m / scipy.constants.c
+    scattering_times = t_analysed + outward_delay_s
     satellite_orbit = interpolated_satellite_pos.get_state(scattering_times)
     satellite_enu = radar_station.enu(satellite_orbit)
     r_rel, v_rel = generate_measurements(
@@ -256,11 +240,30 @@ def test_verify_analysis_orbit_data(
     dr_limit = 100
 
     # Calculate delta velocity (real vs estimated)
+    # TODO:
+    # Wannberg (2022), Sect. 13, gives an approximately -5 Hz TX frequency shift
+    # from klystron phase pushing in the original EISCAT UHF system.
+    # after removing the tx phase slope (that is much larger than this **side-eye**), we still have
+    # some off residuals... could this be why!?
+    # https://doi.org/10.5194/hgss-13-1-2022
+
     dv = v_rel[inds] - out.range_rates[inds]
     dv_limit = 5
+    tx_source = "Modeled TX" if cfg.tx_signal_model else "Recorded TX"
+    if isinstance(cfg, GMFCfgParams) and cfg.remove_tx_phase_ramp:
+        tx_source += " with linear phase ramp removed"
+    print(f"TX delay: {cfg.tx_delay:g} receiver samples; {tx_source}")
+    print(f"Detected integrations: {np.count_nonzero(inds)} / {inds.size}")
+    print(
+        f"Range residual (estimated - orbit): mean {-np.mean(dr):+.3f} m, "
+        f"median {-np.median(dr):+.3f} m, std {np.std(dr):.3f} m"
+    )
+    print(
+        f"Range-rate residual (estimated - orbit): mean {-np.mean(dv):+.3f} m/s, "
+        f"median {-np.median(dv):+.3f} m/s, std {np.std(dv):.3f} m/s"
+    )
 
     # Calculate delta phase (real vs estimated)
-    # uw_p_rel = p_rel
     uw_p_est = out.phases
     aligned_p_rel = uw_p_rel - uw_p_rel[0]
     aligned_p_est = uw_p_est - uw_p_est[0]
@@ -269,76 +272,51 @@ def test_verify_analysis_orbit_data(
     # Calculate true SNR from the known range and range_rate
     if true_snr:
         if isinstance(cfg, GMFCfgParams):
-            process = GMFProcess(config=cfg, data=reader)
+            process = GMFProcess(config=cfg, data=reader, impl=IMPL)
         elif isinstance(cfg, DPTCfgParams):
-            process = DPTProcess(config=cfg, data=reader)
+            process = DPTProcess(config=cfg, data=reader, impl=IMPL)
         else:
             return
-        # bounds
-        t_start_usec, t_end_usec = reader.epoch_bounds
-        epoch_usec = Bounds(int(t_start_usec), int(t_end_usec))
-
-        sample_bounds = time_interval_to_sample_bound(
-            start_time=start_time,
-            end_time=end_time,
-            time_bounds=(epoch_usec.start * 1e-6, epoch_usec.end * 1e-6),
-            sample_rate=exp_def.sample_rate,
-            relative_time=False,
-        )
-
-        sample_bounds = sample_interval_to_closest_ipp(
-            sample_bounds=sample_bounds, ipp_samps=exp_def.ipp_samps
-        )
-
-        sample_bounds = Bounds(sample_bounds.start + cfg.samp_offset, sample_bounds.end + cfg.samp_offset)
-
-        n_cohints = int((sample_bounds.end - sample_bounds.start) // (exp_def.ipp_samps * cfg.n_ipp))
+        # Use the exact integrations and experiment coordinates from the saved output.
+        integration_starts = np.rint(out.t * exp.sample_rate).astype(np.int64)
+        n_cohints = integration_starts.size
 
         if progress:
             snr_prog = CommBar(tot=n_cohints, desc="True SNR estimation", multi_process_bar=False)
         else:
             snr_prog = None
 
-        expected_snr_db = np.zeros((n_cohints,))
+        expected_snr_db = np.full(n_cohints, np.nan)
+        pro = process.pro_params
         for cohint in range(n_cohints):
-            tx, rx, ipp = process.get_data(
-                start_sample=sample_bounds.start + cohint * exp_def.ipp_samps * cfg.n_ipp,
-                read_length=exp_def.ipp_samps * cfg.n_ipp,
+            if snr_prog:
+                snr_prog.update(1)
+            if not pro.ranges[0] <= r_rel[cohint] <= pro.ranges[-1]:
+                continue
+            tx, rx, _ = process.get_data(
+                start_sample=integration_starts[cohint],
+                read_length=process.pro_params.read_length,
                 sub_resolution=cfg.range_gate_sub_resolution,
             )
+            grid_index = int(np.argmin(np.abs(pro.ranges - r_rel[cohint])))
+            coarse_index, template_index = divmod(grid_index, cfg.range_gate_sub_resolution)
+            lag = pro.rel_rgs[coarse_index]
+            best_tx = tx[:, template_index]
+            rx_times = (pro.il0_rx_window_indices + lag) / (exp.sample_rate / pro.decimation)
+            true_doppler = v_rel[cohint] / exp.wavelength
+            shifted_model = np.conj(best_tx) * np.exp(-2j * np.pi * true_doppler * rx_times)
 
-            true_gate = r_rel[cohint] / constants.c * exp_def.sample_rate
-            true_range_index = int(true_gate) - cfg.min_range_gate - 1
-            true_template_index = int(
-                (true_gate - cfg.min_range_gate - 1 - true_range_index) * cfg.range_gate_sub_resolution
-            )
-            true_offset = true_template_index / cfg.range_gate_sub_resolution
-            sub_res_steps = np.linspace(0, 1, cfg.range_gate_sub_resolution, endpoint=False)
-            best_sub_res_ind = min(
-                range(len(sub_res_steps)), key=lambda i: abs(sub_res_steps[i] - true_offset)
-            )
-            best_tx = tx[:, best_sub_res_ind]
-            true_doppler = v_rel[cohint] * exp_def.radar_frequency * 1e6 / constants.c
-            shifted_model = np.conj(best_tx) * np.exp(
-                -1j
-                * 2
-                * constants.pi
-                * true_doppler
-                * np.arange(1, len(best_tx) + 1)
-                * exp_def.t_samp_usec
-                * 1e-6
-            )
-
-            decoded = shifted_model * rx[true_range_index : true_range_index + best_tx.size]
+            decoded = shifted_model * rx[pro.il1_rx_window_indices + lag]
             signal_power = np.abs(np.mean(decoded)) ** 2
 
+            # TODO: this is a palceholder until we fix normalization and noise estimation
+            # as this is not really a unbiased estimate of noise (a bunch of stuff can leak into
+            # this estimate) - but its better than nothing and quick for now
             noise_power_per_sample = np.var(decoded)
             snr_per_sample = signal_power / noise_power_per_sample
             snr_integrated = snr_per_sample * decoded.size
             expected_snr_db[cohint] = 10.0 * np.log10(snr_integrated)
 
-            if snr_prog:
-                snr_prog.update(1)
         if snr_prog:
             snr_prog.close()
 
@@ -347,10 +325,8 @@ def test_verify_analysis_orbit_data(
 
     if plot:
         # --- Plot estimation vs real range/velocity ---
-        fig, ax = plt.subplots(3, 2)
-        fig.suptitle(
-            f"High precision analysis using {'Simulated' if cfg.tx_signal_model else 'Measured'} TX signal"
-        )
+        fig, ax = plt.subplots(3, 2, layout="constrained")
+        fig.suptitle(f"High precision analysis using {tx_source}")
         # Real vs estimated range
         ax[0, 0].plot(t_analysed, (r_rel * 0.5) / 1000, marker=".", color="g", label="Real range")
         ax[0, 0].plot(
@@ -418,6 +394,15 @@ def test_verify_analysis_orbit_data(
         ax[1, 1].set_ylabel("Delta velocity [m/s]")
         ax[1, 1].set_title("Delta velocity")
         ax[1, 1].legend()
+        # The velocity residual is already in two-way range rate.
+        doppler_axis = ax[1, 1].secondary_yaxis(
+            "right",
+            functions=(
+                lambda range_rate: range_rate / exp.wavelength,
+                lambda doppler: doppler * exp.wavelength,
+            ),
+        )
+        doppler_axis.set_ylabel("Doppler residual [Hz]")
 
         # SNR:
         pointing_k = spherical.sph_to_cart(
@@ -532,8 +517,7 @@ def test_verify_analysis_orbit_data(
         # --- Satellite orbit vs radar position ---
 
         fig = plt.figure(figsize=plt.figaspect(0.5))
-        columns = 3 if sky_temp else 2
-        ax = fig.add_subplot(2, columns, 1, projection="3d")
+        ax = fig.add_subplot(2, 2, 1, projection="3d")
 
         # Plot the earth
         r_earth = 6371e3
@@ -580,7 +564,7 @@ def test_verify_analysis_orbit_data(
             radar_station.enu(satellite_long_orbit),
             radar_station.enu(satellite_long_orbit),
         )
-        ax = fig.add_subplot(2, columns, 2)
+        ax = fig.add_subplot(2, 2, 2)
         ax.plot(t_long, (r_long / 1000) * 0.5, color="g", label="Satelite range from radar")
         ax.axvline(t_analysed.min(), linestyle="--", color="c", label="Analys start")
         ax.axvline(t_analysed.max(), linestyle="--", color="c", label="Analys end")
@@ -589,7 +573,7 @@ def test_verify_analysis_orbit_data(
         ax.legend()
 
         # off-axis angle plot
-        ax = fig.add_subplot(2, columns, 3)
+        ax = fig.add_subplot(2, 2, 3)
 
         ax2 = ax.twinx()
         ax2.tick_params(axis="y", labelcolor="g")
@@ -630,7 +614,7 @@ def test_verify_analysis_orbit_data(
         ax.legend(lines + lines2, labels + labels2)
 
         # Gain heatmap vs satellite position
-        ax = fig.add_subplot(2, columns, 4)
+        ax = fig.add_subplot(2, 2, 4)
         gain_heatmap(
             radar_station.beam,
             current_param,
@@ -647,44 +631,6 @@ def test_verify_analysis_orbit_data(
             ls="none",
             label="Positions detected",
         )
-
-        if sky_temp:
-            ax = fig.add_subplot(2, columns, 5)
-            delta_times = TimeDelta(np.arange(-3600, 3600, 20), format="sec")
-            time = Time(
-                np.datetime64(int(out.epoch_us + out.t[0] * 1e6), "us"), format="datetime64", scale="utc"
-            )
-            gsm = GlobalSkyModel16(freq_unit="Hz", include_cmb=True)
-            gsm_map = gsm.generate(exp.radar_frequency * 1e6)
-
-            if progress:
-                sky_prog = CommBar(tot=len(delta_times), desc="Sky temperature", multi_process_bar=False)
-            else:
-                sky_prog = None
-
-            sky_ant_temperature = []
-            for delta_t in delta_times:
-                tmp = sky_temperature.calculate_antenna_temperature(
-                    radar=radar_station,
-                    time=time + delta_t,
-                    res=300,
-                    gsm_map=gsm_map,
-                    gsm_nside=gsm.nside,
-                )
-                sky_ant_temperature.append(tmp)
-
-                if sky_prog:
-                    sky_prog.update(1)
-
-            if sky_prog:
-                sky_prog.close()
-
-            ax.plot([d.unix for d in (time + delta_times)], sky_ant_temperature, label="K")
-            ax.axvline(t_analysed.min(), linestyle="--", color="c", label="Analys start")
-            ax.axvline(t_analysed.max(), linestyle="--", color="c", label="Analys end")
-            ax.legend()
-            ax.set_xlabel("Time")
-            ax.set_ylabel("Sky temperature [K]")
 
         fig.suptitle(f"{method_lib=} vs SENTINEL-{SAT} high precision orbit data")
 
@@ -726,8 +672,13 @@ def test_verify_analysis_orbit_data(
         # PLot xcorr
         if include_xcorr:
             fig, ax = plt.subplots(2, 2)
-            plot_echo_search(ax, exp, echo)
+            plot_echo_search(ax, exp, echo, convert_axis=False)
             fig.suptitle("Echo search (xcorr)")
+        if output_dir is not None:
+            output_dir = Path(output_dir)
+            output_dir.mkdir(parents=True, exist_ok=True)
+            for index, number in enumerate(plt.get_fignums(), start=1):
+                plt.figure(number).savefig(output_dir / f"precision_orbit_{index:02d}.png", dpi=150)
         plt.show()
 
     tmp_dir.cleanup()
@@ -838,20 +789,39 @@ if __name__ == "__main__":
     parser.add_argument("--radar-path")
     parser.add_argument("--impl", default="numpy")
     parser.add_argument("--progress", action="store_true")
-    parser.add_argument("--simulated_tx", action="store_true")
+    parser.add_argument("--output-dir", type=Path, help="Save plots to this directory when --plot is used")
+    tx_options = parser.add_mutually_exclusive_group()
+    tx_options.add_argument("--simulated_tx", action="store_true")
+    tx_options.add_argument(
+        "--remove-tx-phase-ramp",
+        action="store_true",
+        help="Remove the fitted linear phase ramp from each recorded BPSK TX pulse before GMF matching",
+    )
+    parser.add_argument(
+        "--tx-delay",
+        type=float,
+        default=0.0,
+        help="TX position relative to ExpDef, in recorded samples (positive means later)",
+    )
     parser.add_argument("--snr_db", default=20.0, type=float)
     parser.add_argument("--include_xcorr", action="store_true")
     parser.add_argument("--true_snr", action="store_true")
-    parser.add_argument("--sky_temp", action="store_true")
 
     args = parser.parse_args()
     test_verify_analysis_orbit_data(
         args.plot,
         (args.sat, args.usr, args.pwd, args.radar_path, args.orbit_path, args.impl),
-        (TargetEstimationMethod.fgmf, gmf_cfg.copy(tx_signal_model=args.simulated_tx)),
+        (
+            TargetEstimationMethod.fgmf,
+            gmf_cfg.copy(
+                tx_signal_model=args.simulated_tx,
+                tx_delay=args.tx_delay,
+                remove_tx_phase_ramp=args.remove_tx_phase_ramp,
+            ),
+        ),
         args.snr_db,
         args.include_xcorr,
         args.true_snr,
-        args.sky_temp,
         args.progress,
+        args.output_dir,
     )
