@@ -327,6 +327,36 @@ def test_single_ipp_parameter_recovery(
         assert abs(error) < tolerance, f"{parameter} residual: {error}"
 
 
+@pytest.mark.parametrize("refine_doppler", [False, True])
+def test_acceleration_correction_uses_each_range_gates_rx_times(refine_doppler: bool) -> None:
+    exp = _experiment()
+    n_ipp = 2
+    doppler_hz = 2500.0  # An exact FFT bin for this integration length.
+    # Create an extreme chirp so an incorrect time origin would shifts the coarse peak
+    acceleration = 6e7
+    tx, recorded = _recording(exp, PROPAGATION_SAMPLES, phase_rad=0, n_ipp=n_ipp)
+    times = np.arange(recorded.size) / exp.sample_rate
+    phase = ECHO_PHASE_RAD + 2 * np.pi * doppler_hz * times + np.pi * acceleration * times**2 / exp.wavelength
+
+    # hack to add in the acceleration
+    recording = tx + (recorded - tx) * np.exp(1j * phase)
+
+    cfg = _config(exp, PROPAGATION_SAMPLES).copy(
+        n_ipp=n_ipp,
+        min_range_gate=PROPAGATION_SAMPLES - 30,
+        min_acceleration=acceleration,
+        max_acceleration=acceleration,
+        refine_doppler=refine_doppler,
+    )
+    process = _process(Impl.numpy, exp, cfg, recording)
+    range_m, frequency_hz, phase_rad = _estimate(process)
+    assert range_m == pytest.approx(PROPAGATION_SAMPLES * c / exp.sample_rate, abs=RANGE_ATOL_M)
+    assert frequency_hz == pytest.approx(doppler_hz, abs=DOPPLER_ATOL_HZ), (
+        "Acceleration correction shifted Doppler away from its value at the integration start"
+    )
+    assert abs(np.angle(np.exp(1j * (phase_rad - ECHO_PHASE_RAD)))) < PHASE_ATOL_RAD
+
+
 @pytest.mark.parametrize("range_step", [1, 3])
 @pytest.mark.parametrize("frequency_decimation", [1, 2])
 def test_range_and_doppler_labels(range_step: int, frequency_decimation: int) -> None:
