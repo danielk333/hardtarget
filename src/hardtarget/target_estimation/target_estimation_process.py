@@ -12,7 +12,7 @@ from scipy.signal import savgol_filter  # type: ignore[attr-defined]
 
 from hardtarget.constants import AnalysisMethod, ConfigSubSection
 from hardtarget.process import Process
-from hardtarget.process.configuration import extract_config_section, get_ilx_windows
+from hardtarget.process.configuration import extract_config_section, get_ilx_windows, get_tx_window
 from hardtarget.target_estimation.types import (
     ExtendedTargetEstimationProParams,
     MFOutArgs,
@@ -96,8 +96,7 @@ class TargetEstimationProcess(
 
         rx_start_samp = usec_to_samp(exp_def.t_rx_start_usec)
         rx_end_samp = usec_to_samp(exp_def.t_rx_end_usec)
-        tx_start_samp = usec_to_samp(exp_def.t_tx_start_usec)
-        tx_end_samp = usec_to_samp(exp_def.t_tx_end_usec)
+        tx_start_samp, tx_end_samp = get_tx_window(exp_def, cfg_params)
 
         decimated_read_length = np.ceil(
             pro_params.read_length / (cfg_params.frequency_decimation * pro_params.decimation)
@@ -107,6 +106,8 @@ class TargetEstimationProcess(
         subdivisions = cfg_params.range_gate_sub_resolution
         fractional_sample_offsets = np.arange(subdivisions) / subdivisions
 
+        # TX and RX windows both start at the padded, delay-adjusted TX origin.
+        # The labels are propagation lags, so there is no extra TX offset here.
         # Expand each coarse gate in template order. Fractional offsets cover
         # one recorded sample, regardless of the step between coarse gates (which makes it a bit
         # useless to combine sub_resolution with range_gate_step > 1).

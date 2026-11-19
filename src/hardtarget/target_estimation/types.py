@@ -77,6 +77,7 @@ class ExtendedTargetEstimationProParams(TargetEstimationProParams):
 
     inds_accelerations: npt.NDArray[np.int32] = field(default_factory=lambda: np.empty(2, dtype=np.int32))
     accelerations: npt.NDArray[np.float64] = field(default_factory=lambda: np.empty(2, dtype=np.float64))
+    # TODO: remove the cached phasors field!
     acceleration_phasors: npt.NDArray[np.complexfloating] = field(
         default_factory=lambda: np.empty(2, dtype=np.complex64)
     )
