@@ -425,6 +425,27 @@ def test_observed_tx_frequency_and_phase_cancel(implementation: Impl, tx_phase_r
     assert abs(phase_error) < PHASE_ATOL_RAD, f"Echo phase error {phase_error} rad"
 
 
+def test_remove_tx_monitor_phase_ramp() -> None:
+    exp = _experiment()
+    doppler_hz = -2 * (-200.0) / exp.wavelength
+    monitor_frequencies_hz = (80.0, -130.0)
+    n_ipp = len(monitor_frequencies_hz)
+    _, recorded = _recording(exp, PROPAGATION_SAMPLES, doppler_hz, n_ipp=n_ipp)
+    pulse_samples = CODE.size * SAMPLES_PER_BAUD
+    pulse_times = np.arange(pulse_samples) / exp.sample_rate
+    for ipp, frequency in enumerate(monitor_frequencies_hz):
+        first = ipp * exp.ipp_samps + TX_START_SAMPLES
+        recorded[first : first + pulse_samples] *= np.exp(2j * np.pi * frequency * pulse_times)
+
+    cfg = _config(exp, PROPAGATION_SAMPLES).copy(n_ipp=n_ipp, remove_tx_phase_ramp=True)
+    range_m, frequency_hz, phase_rad = _estimate(_process(Impl.numpy, exp, cfg, recorded))
+
+    assert range_m == pytest.approx(PROPAGATION_SAMPLES * c / exp.sample_rate, abs=RANGE_ATOL_M)
+    assert frequency_hz == pytest.approx(doppler_hz, abs=DOPPLER_ATOL_HZ)
+    phase_error = np.angle(np.exp(1j * (phase_rad - ECHO_PHASE_RAD)))
+    assert abs(phase_error) < PHASE_ATOL_RAD, f"Echo phase error after TX ramp removal: {phase_error} rad"
+
+
 @pytest.mark.parametrize("modeled_tx", [False, True], ids=["observed_tx", "modeled_tx"])
 @pytest.mark.parametrize("receiver_model", [ReceiverChainModel.none, *RECEIVERS])
 def test_tx_extraction_or_generation(modeled_tx: bool, receiver_model: ReceiverChainModel) -> None:

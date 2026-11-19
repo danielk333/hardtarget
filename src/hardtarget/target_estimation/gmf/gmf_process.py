@@ -6,6 +6,7 @@ import numpy as np
 from radardef.types import ExpDef
 
 from hardtarget.constants import ConfigSubSection, Impl, TargetEstimationMethod
+from hardtarget.target_estimation.dtft_solvers import dtft_solve
 from hardtarget.target_estimation.gmf import get_gmf_lib
 from hardtarget.target_estimation.gmf.types import GMFCfgParams, GMFProParams
 from hardtarget.target_estimation.target_estimation_process import TargetEstimationProcess
@@ -13,7 +14,7 @@ from hardtarget.target_estimation.types import (
     MFVariables,
     TargetEstimationProParams,
 )
-from hardtarget.types import MethodLib, TargetEstimationLib
+from hardtarget.types import ExtractedSignals, MethodLib, TargetEstimationLib
 
 
 class GMFProcess(TargetEstimationProcess[GMFCfgParams, GMFProParams]):
@@ -74,6 +75,36 @@ class GMFProcess(TargetEstimationProcess[GMFCfgParams, GMFProParams]):
             acceleration_phasors=acceleration_phasors,
             fgmf_acceleration_phasors=fgmf_acceleration_phasors,
         )
+
+    def get_data(
+        self,
+        start_sample: int,
+        read_length: int,
+        sum_rx_channels: bool = True,
+        sub_resolution: int = 1,
+    ) -> ExtractedSignals:
+        data = super().get_data(start_sample, read_length, sum_rx_channels, sub_resolution)
+        if self.cfg_params.remove_tx_phase_ramp:
+            if self.cfg_params.tx_signal_model or not self._tx_channel:
+                raise ValueError("Removing a TX phase ramp requires recorded TX samples")
+
+            decimation = self.pro_params.decimation
+            sample_rate = self.exp_def.sample_rate / decimation
+            tx_indices = np.flatnonzero(self.pro_params.tx_stencil)[::decimation]
+            ipp_boundaries = np.arange(1, self.cfg_params.n_ipp) * self.exp_def.ipp_samps
+            for pulse in np.split(data.tx, np.searchsorted(tx_indices, ipp_boundaries)):
+                if len(pulse) < 2:
+                    continue
+                times = np.arange(len(pulse)) / sample_rate
+                # Squaring removes the BPSK sign and doubles the phase slope.
+                # Search within half a cycle across the squared pulse.
+                half_width = 0.5 / times[-1]
+                _, doubled_frequency, _ = dtft_solve(pulse[:, 0] ** 2, sample_rate, (-half_width, half_width))
+                frequency = doubled_frequency / 2
+                # Use the same correction for every sub-sample template and preserve pulse phase at the start.
+                pulse *= np.exp(-2j * np.pi * frequency * times)[:, None]
+
+        return data
 
     def analyse_ipps(self, start_sample: int) -> MFVariables:
         """

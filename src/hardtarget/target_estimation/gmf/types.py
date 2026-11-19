@@ -12,6 +12,7 @@ class GMFCfgParams(TargetEstimationCfgParams):
     """
 
     acceleration_steps: int = 1
+    remove_tx_phase_ramp: bool = False
 
 
 GMFProParams = ExtendedTargetEstimationProParams
