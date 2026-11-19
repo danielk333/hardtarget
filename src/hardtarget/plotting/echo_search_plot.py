@@ -46,7 +46,7 @@ def plot_echo_search(
     axes[1, 0].set_xlabel("Ipp")
 
     if convert_axis:
-        # Range based on max power indicies.
+        # TODO: all these types of statements need to be corrected for possible tx-offsets
         t_offset_usec = exp.t_rx_start_usec - exp.t_tx_start_usec
         obs_range = (
             (out_data.max_corr_delay * exp.t_samp_usec + t_offset_usec) * 1e-6 * scipy.constants.c * 1e-3

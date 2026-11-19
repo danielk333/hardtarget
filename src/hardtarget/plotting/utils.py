@@ -22,6 +22,7 @@ def to_relative_range_gate(
     cfg: CfgParams,
     exp: ExpDef,
 ) -> npt.NDArray[np.int64]:
+    # TODO: this needs to be consequence updated too
     sample_rate = exp.sample_rate
     tx_start_samp = exp.t_tx_start_usec / exp.t_samp_usec
     il0_r_samp = (ranges / constants.c) * sample_rate + tx_start_samp

@@ -108,7 +108,7 @@ class EchoSearchProcess(
 
         n_cohints = len(all_vars.max_corr) if isinstance(all_vars.max_corr, np.ndarray) else 1
         _t_conv = (cfg_params.n_ipp * exp_def.t_ipp_usec) * 1e-6
-        t = (np.arange(n_cohints) + 1) * _t_conv + file_idx_sample * exp_def.t_samp_usec * 1e-6
+        t = np.arange(n_cohints) * _t_conv + file_idx_sample * exp_def.t_samp_usec * 1e-6
 
         return EchoSearchOutArgs(
             max_corr=all_vars.max_corr

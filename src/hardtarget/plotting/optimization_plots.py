@@ -25,6 +25,8 @@ def plot_optimization_peaks(
     nf_vec = nf_vec.reshape((1, nf_vec.size))
     nf_range = np.nanmedian(nf_vec, axis=0)
 
+    # TODO: Index the source GMF noise grid by its saved ranges, including
+    # fractional columns. The optimizer config only describes a coarse sweep.
     range_gates = to_relative_range_gate(out_data.ranges_opt, cfg, exp)
 
     snr = noise.snr(out_data.mf_opt_response, nf_range, range_gates=range_gates)

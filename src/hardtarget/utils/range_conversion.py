@@ -57,7 +57,7 @@ def unit_to_range_gate(val: float | int, unit: str, sample_rate: int | float) ->
     if unit == "sample":
         return int(val)
     val = unit_to_SI(val, unit)
-    val = sample_rate * val / constants.c - 1
+    val = sample_rate * val / constants.c
     return int(val)
 
 
@@ -71,7 +71,7 @@ def range_gate_to_unit(val: float | int, unit: str, sample_rate: int | float) ->
     """
     if unit == "sample":
         return val
-    val = constants.c * val / sample_rate + 1
+    val = constants.c * val / sample_rate
     return SI_to_unit(val, unit)
 
 

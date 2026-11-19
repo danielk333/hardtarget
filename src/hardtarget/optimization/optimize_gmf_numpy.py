@@ -9,6 +9,7 @@ from scipy import constants
 from hardtarget.optimization.types import OptimizeCfgParams, OptimizeProParams
 from hardtarget.utils.time_conversion import ipp_time_to_sample
 
+# TODO: this might also have to be updated now with sample offsets and such
 
 def optimize_gmf_np(
     tx: npt.NDArray[np.complexfloating],

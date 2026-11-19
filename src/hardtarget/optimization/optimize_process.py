@@ -84,6 +84,7 @@ class OptimizeProcess(
             Range, velocity and acceleration estimation from previous analysis for the specific cohint
         """
 
+        # TODO: this might be wrong now with sample offsets and such
         relative_sample_index = start_sample - self.mf_sample_start
         samples_per_cohint = self.exp_def.ipp_samps * self.cfg_params.n_ipp
         samples_per_file = samples_per_cohint * self.cfg_params.num_cohints_per_file
