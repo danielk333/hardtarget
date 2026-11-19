@@ -38,7 +38,10 @@ class CfgParams:
         ipp_offset: Pulse offset to use when selecting transmitt pulse for coherent integration,
                     used for finding range-aliased echoes. Value of 1 would mean first range alias,
                     2 second alias, ect.
-        samp_offset: Sample offset, if the measurement does not start at ipp sample 0 an offset can be added.
+        samp_offset: File index of experiment sample zero, relative to the reader's sample origin.
+                     A positive value skips extra recorded samples at the start.
+        tx_delay: TX position relative to ExpDef, in recorded receiver samples. Positive means later.
+                  May be fractional! Used for both TX extraction and modeled TX timing.
         min_range_gate: Minimum range gate to process relative to the start of transmission
                         for each pulse (each range gate is one receiver sample).
         max_range_gate: Maximum range gate to process relative to the start of transmission
@@ -58,6 +61,7 @@ class CfgParams:
     n_ipp: int = 1
     ipp_offset: int = 0
     samp_offset: int = 0
+    tx_delay: float = 0.0
     min_range_gate: int = 0
     max_range_gate: int = -1
     range_gate_step: int = 1

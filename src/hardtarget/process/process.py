@@ -30,7 +30,7 @@ from hardtarget.process.configuration import (
     extract_config_section,
     load_config_params,
 )
-from hardtarget.process.utils import calculate_tasks, sample_interval_to_closest_ipp
+from hardtarget.process.utils import aligned_ipp_bounds, calculate_tasks
 from hardtarget.types import (
     AnalysedResult,
     ArrayKwargs,
@@ -172,7 +172,6 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
         # Define library to be used during process
         self.lib, lib_name, impl = self.get_analysis_lib(method_lib, impl)
 
-        # Derive process parameters
         pro_base = compute_process_params(
             self.exp_def,
             self.cfg_params,
@@ -193,6 +192,8 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
         # config option? we anyway care about phase differences between pulses and that would be un
         # affected but this is mostly for if we start doing stuff with the observed tx and put that
         # into our tx model
+        # TODO: actually - might it be that the transmitter just rotatas so we get a random phase
+        # every time!? we need to investigate the phase behaviour of the transmitter
         self.conjugated_tx: bool | None = False
 
         self.kwargs = kwargs
@@ -451,25 +452,23 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
             except ValueError:
                 end_time = float(end_time)
         # bounds
-        if start_time or end_time:
-            sample_bounds = time_interval_to_sample_bound(
+        request = None
+        if start_time is not None or end_time is not None:
+            request = time_interval_to_sample_bound(
                 start_time=start_time,
                 end_time=end_time,
                 time_bounds=(self.epoch_usec.start * 1e-6, self.epoch_usec.end * 1e-6),
                 sample_rate=self.exp_def.sample_rate,
                 relative_time=relative_time,
             )
-        else:
-            sample_bounds = Bounds(*self.data.bounds(self.exp_def.rx_channels[0]))
-
-        # round off to closest ipp, starting in the middle of a ipp will cause issues to the analysis
-        sample_bounds = sample_interval_to_closest_ipp(
-            sample_bounds=sample_bounds, ipp_samps=self.exp_def.ipp_samps
-        )
-
-        # add potential sample offset
-        sample_bounds = Bounds(
-            sample_bounds.start + self.cfg_params.samp_offset, sample_bounds.end + self.cfg_params.samp_offset
+        file_start, file_end = self.data.bounds(self.exp_def.rx_channels[0])
+        # Range-aliased echoes need extra IPPs past the last integration
+        # TODO: do we check that we dont go over read-bounds?
+        sample_bounds = aligned_ipp_bounds(
+            Bounds(file_start, file_end - self.cfg_params.ipp_offset * self.exp_def.ipp_samps),
+            self.exp_def.ipp_samps,
+            self.cfg_params.samp_offset,
+            request,
         )
 
         job_tasks, _, total_cohints = calculate_tasks(
@@ -555,7 +554,7 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
 
     def get_pointing(self, start_sample: int) -> Pointing:
         """Pointing data to define radar pointing direction in spherical coordinates"""
-        return self.data.pointing(start_sample)
+        return self.data.pointing(start_sample + self.cfg_params.samp_offset)
 
     def extract_channels(
         self,
@@ -593,7 +592,7 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
         Extract rx and tx data at the given sample.
 
         Args:
-            start_sample: Start sample
+            start_sample: Start sample in experiment coordinates, before the file offset
             read_length: Amount of sample to read from the start sample
             sum_rx_channels (optional): If multiple rx channels available they will all be summed.
         Returns:
@@ -603,7 +602,10 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
         """
 
         # Extract rx data
-        ipp = self.data.read(self._rx_channels, start_sample, read_length)
+        #  The sample offset just offsets the "sample epoch" of the data file
+        #  thus we can ignore that offset in remaining analysis calculations
+        file_sample = start_sample + self.cfg_params.samp_offset
+        ipp = self.data.read(self._rx_channels, file_sample, read_length)
         if sum_rx_channels and ipp.ndim >= 2:
             # Only applicable if multiple channels available
             ipp = np.sum(ipp, axis=0)
@@ -650,11 +652,11 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
             else:
                 code = tuple(self.exp_def.code)
 
-            # Express the pulse start relative to this read's actual origin as
-            # samp_offset has already been included in start_sample by analyse
-            # TODO: verify this
-            tx_start_samp = int(self.exp_def.t_tx_start_usec / self.exp_def.t_samp_usec) - (
-                start_sample % self.exp_def.ipp_samps
+            # Place the model using the read position (with included offset) on the experiment timeline
+            tx_start_samp = (
+                self.exp_def.t_tx_start_usec / self.exp_def.t_samp_usec
+                + self.cfg_params.tx_delay
+                - start_sample % self.exp_def.ipp_samps
             )
 
             tx = self.tx_signal_model(
@@ -680,7 +682,7 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
             else:
                 # TODO: is it possible to have the sub-resolutions already calculated in the data but as
                 # different channels? maybe - could be a future modification
-                tx = self.data.read(self._tx_channel, start_sample, read_length)
+                tx = self.data.read(self._tx_channel, file_sample, read_length)
 
             tx = tx_modulation_model(
                 tx_signal=tx,
@@ -690,6 +692,7 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
             )
 
             # Check if tx data conjugated in data file.
+            # TODO: probably remove this branch
             if self.conjugated_tx is None:
                 if self.exp_def.code.ndim >= 2:
                     code_inds = np.arange(
@@ -702,9 +705,9 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
                     code = self.exp_def.code
 
                 tx_start_samp = (
-                    start_sample % self.exp_def.ipp_samps
-                    - self.cfg_params.samp_offset
-                    + int(self.exp_def.t_tx_start_usec / self.exp_def.t_samp_usec)
+                    self.exp_def.t_tx_start_usec / self.exp_def.t_samp_usec
+                    + self.cfg_params.tx_delay
+                    - start_sample % self.exp_def.ipp_samps
                 )
 
                 tx_sim = self.tx_signal_model(

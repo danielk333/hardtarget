@@ -193,9 +193,10 @@ def compute_process_params(
 
     # ---- start and end samples ----
     rx_end_samp = usec_to_samp(exp_def.t_rx_end_usec)
-    tx_start_samp = usec_to_samp(exp_def.t_tx_start_usec)
-    tx_end_samp = usec_to_samp(exp_def.t_tx_end_usec)
+    tx_start_samp, tx_end_samp = get_tx_window(exp_def, cfg_params)
     tx_pulse_samps = tx_end_samp - tx_start_samp
+    if tx_start_samp < 0 or tx_end_samp > exp_def.ipp_samps:
+        raise ValueError("The complete TX window must fit in each read IPP")
 
     # ---- Range gates ----
 
@@ -204,8 +205,13 @@ def compute_process_params(
     _il0_rgs_max = rx_end_samp - tx_pulse_samps
     _il0_min_range_gate = cfg_params.min_range_gate
     _il0_min_range_gate += _il0_rgs_min
-    _il0_max_range_gate = cfg_params.max_range_gate
-    _il0_max_range_gate += _il0_rgs_min if cfg_params.max_range_gate >= 0 else _il0_rgs_max
+    if cfg_params.max_range_gate >= 0:
+        _il0_max_range_gate = cfg_params.max_range_gate + _il0_rgs_min
+    else:
+        # -1 includes the last full echo window, _il0_rgs_max is 
+        # latest start sample at which the full padded echo fits
+        # so we need +2 for indexing to work out
+        _il0_max_range_gate = _il0_rgs_max + cfg_params.max_range_gate + 2
 
     min_range_gate = _il0_min_range_gate - _il0_rgs_min
     max_range_gate = _il0_max_range_gate - _il0_rgs_min
@@ -217,8 +223,16 @@ def compute_process_params(
         cfg_params.range_gate_step,
         dtype=np.int32,
     )
+    if not range_gates.size:
+        raise ValueError("The range gate interval does not contain any complete echo windows")
+    rx_stop = tx_start_samp + int(range_gates[-1]) + tx_pulse_samps
+    if rx_stop > rx_end_samp:
+        # TODO: when we add partial code support we can remove this test
+        raise ValueError("The last padded echo window extends past the receive interval")
 
     # TODO: Make this more configurable
+    # TODO: also define how this combines with range_gate_step and fractional gates as another
+    # decimation layer complicates all that right?
     if cfg_params.pre_filter_decimation:
         decimation = exp_def.baud_length_usec // (exp_def.t_samp_usec * 2)
     else:
@@ -229,8 +243,9 @@ def compute_process_params(
     # --- Signal stencils ----
     for k in range(cfg_params.n_ipp):
         # start of pulse within range-gates, thus include also the entire pulse at the end
+        # get_tx_window already includes padding calculations so tx_pulse_samps is also padded
         _rx0 = (k + cfg_params.ipp_offset) * exp_def.ipp_samps + _il0_min_range_gate
-        _rx1 = (k + cfg_params.ipp_offset) * exp_def.ipp_samps + _il0_max_range_gate + tx_pulse_samps
+        _rx1 = (k + cfg_params.ipp_offset) * exp_def.ipp_samps + rx_stop
         rx_stencil[_rx0:_rx1] = True
 
         _tx0 = k * exp_def.ipp_samps + tx_start_samp
@@ -253,8 +268,7 @@ def compute_process_params(
 def get_ilx_windows(
     exp_def: ExpDef, cfg_params: CfgParams, pro_params: ProParams
 ) -> tuple[npt.NDArray, npt.NDArray, npt.NDArray]:
-    tx_start_samp = int(exp_def.t_tx_start_usec / exp_def.t_samp_usec)
-    tx_end_samp = int(exp_def.t_tx_end_usec / exp_def.t_samp_usec)
+    tx_start_samp, tx_end_samp = get_tx_window(exp_def, cfg_params)
 
     _tx_pulse_samps = tx_end_samp - tx_start_samp
 
