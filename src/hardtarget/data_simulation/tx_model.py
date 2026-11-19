@@ -132,9 +132,10 @@ def phase_flip_model_impulse(
         signal[: np.floor((5 + offset) * filt.decimation).astype(np.int64)] = 1
         fsignal = filt.model(signal)
 
-        res[ind, 0] = fsignal[6]
-        res[ind, 1] = fsignal[7]
-        res[ind, 2] = fsignal[5]
+        # The compensated receiver centers the transition near sample 5.
+        res[ind, 0] = fsignal[5]
+        res[ind, 1] = fsignal[6]
+        res[ind, 2] = fsignal[4]
     return res
 
 
@@ -154,9 +155,9 @@ def phase_flip_model(
         signal[: np.floor((5 + offset) * filt.decimation).astype(np.int64)] = 1
         fsignal = filt.model(signal)
 
-        res[ind, 0] = fsignal[6]
-        res[ind, 1] = fsignal[7]
-        res[ind, 2] = fsignal[5]
+        res[ind, 0] = fsignal[5]
+        res[ind, 1] = fsignal[6]
+        res[ind, 2] = fsignal[4]
     return res
 
 
@@ -219,10 +220,14 @@ def tx_signal_model(
         # filter to the initial bandwidth of the transmitter
         if bandwidth is not None:
             spectrum = fft(signal)
-            freqs = fftfreq(len(signal), d=filt.decimation * 1e6 / t_samp_usec)
+            freqs = fftfreq(len(signal), d=t_samp_usec * 1e-6 / filt.decimation)
             mask = np.abs(freqs) <= bandwidth / 2
             filtered_spectrum = spectrum * mask
             fsignal = ifft(filtered_spectrum)
+            # TODO: Maybe use a finite transmitter impulse response and budget for
+            # its tails in the TX window? This FFT cutoff is circular and this
+            # approximation discards ringing outside the original pulse...
+            # but probably good enough?
             inds = np.abs(signal) > 0
             signal[inds] = fsignal[inds]
 

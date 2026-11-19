@@ -123,6 +123,9 @@ def simulate_h5(
     tx_start_samp = int(exp_def.t_tx_start_usec / exp_def.t_samp_usec)
     tx_end_samp = int(exp_def.t_tx_end_usec / exp_def.t_samp_usec)
 
+    # TODO: add an ADC-grid simulator with for fractional TX
+    # timing and receiver chain simulation.
+
     # Generate stream of data
     ipp_data = np.zeros((len(exp_def.rx_channels), n_ipps, rx_samps), dtype=np.complex64)
     for i in range(n_ipps):
@@ -307,6 +310,6 @@ def is_range_within_rx_gate(range: float, exp: ExpDef) -> bool:
     # What is the sample index of the range gate relative to the tx start
     sample_index = (exp.t_tx_start_usec / exp.t_samp_usec) + range_gate
     # is that sample index within the rx interval? Otherwise it can not be read
-    return sample_index >= (exp.t_rx_start_usec / exp.t_samp_usec) and sample_index <= (
+    return sample_index >= (exp.t_rx_start_usec / exp.t_samp_usec) and sample_index < (
         exp.t_rx_end_usec / exp.t_samp_usec
     )
