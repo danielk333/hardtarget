@@ -73,7 +73,6 @@ def xcorr_c(
     best_doppler_index = np.argmax(corr_per_doppler)
     max_corr = corr_per_doppler[best_doppler_index]
     max_corr_start_ind = max_corr_ind[best_doppler_index]
-    # TODO: max_corr_start_ind + 1 improves the result very much! WHY?
     delay = np.arange(-len(tx_prepared), len(rx_sum))[max_corr_start_ind]
     max_pow = correlation[best_doppler_index, max_corr_start_ind]
 
@@ -100,7 +99,9 @@ def xcorr_c(
     return EchoSearchVars(
         max_corr=max_corr,
         max_corr_ind=max_corr_start_ind,
-        max_corr_delay=delay * cfg_params.range_gate_step + 1,
+        # Return a zero-based lag within the RX stencil. this now corresponds correctly with the
+        # assumed range labels.
+        max_corr_delay=delay * cfg_params.range_gate_step,
         best_doppler=cfg_params.doppler_freq_min + (best_doppler_index * cfg_params.doppler_freq_step),
         tot_pow=max_pow,
         mean=np.mean(rx_samps),
