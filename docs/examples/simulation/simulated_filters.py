@@ -30,6 +30,8 @@ impresp, t0, taps, decimation = receiver_chain.get_impresp(
 )
 
 
+# Work in the causal impulse-response coordinates returned by get_impresp.
+# The same response evaluated one group delay later gives compensated samples.
 dc_gain = np.sum(taps)
 y = np.real(-dc_gain + 2 * np.cumsum(taps))
 n = np.arange(len(y))
