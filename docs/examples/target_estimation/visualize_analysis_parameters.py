@@ -1,68 +1,44 @@
-# # Visualisation of analysis paramters
-import os
-import sys
-
-# Workaround to make jupyter notebook find utils
-import tempfile
-from pathlib import Path
+# # Visualisation of analysis parameters
 
 import matplotlib.pyplot as plt
 import numpy as np
-from radardef.radar_def import RadarDef
+from radardef.radar_stations.mu.experiments import mu_exp
 
-import hardtarget
+from hardtarget.constants import AnalysisMethod, Impl, TargetEstimationMethod
+from hardtarget.process.configuration import compute_process_params, get_tx_window
+from hardtarget.target_estimation.gmf.types import GMFCfgParams
 
-# Workaround to make jupyter notebook find utils
-sys.path.insert(1, str(Path(os.path.abspath("")) / "docs" / "examples" / "extras"))
-import utils
-
-try:
-    config = Path(__file__).parent.parent.absolute() / "cfg" / "test.ini"
-except NameError:
-    config = Path(os.path.abspath("")) / "docs" / "examples" / "cfg" / "test.ini"
-
-# Data to analyse
-
-tmp_dir = tempfile.TemporaryDirectory()
-raw_path = Path(tmp_dir.name) / "raw"
-raw_path.mkdir(parents=True, exist_ok=True)
-converted_path = Path(tmp_dir.name) / "converted"
-raw_data = utils.download_test_data(raw_path)
-
-# Convert the data to a usable format.
-
-data_path = utils.convert_test_data(raw_data, converted_path)[0]
-
-
-# Create a process which will extract the configuration and process parameters
-
-data = RadarDef().load_data(data_path, cache=False)
-process = hardtarget.GMFProcess(config=config, data=data)
-exp = process.exp_def
-cfg = process.cfg_params
-pro = process.pro_params
+# The experiment definition and analysis settings determine the stencils.
+exp = mu_exp
+rx_first = exp.t_rx_start_usec // exp.t_samp_usec
+cfg = GMFCfgParams(n_ipp=1, min_range_gate=rx_first, max_range_gate=-1, range_gate_sub_resolution=5)
+pro = compute_process_params(
+    exp, cfg, AnalysisMethod.target_estimation, TargetEstimationMethod.fgmf, Impl.numpy
+)
 
 # Extract the range gates
 
 t = np.arange(pro.read_length, dtype=np.float64) / exp.sample_rate
 t_ipp = np.arange(exp.ipp_samps, dtype=np.float64) / exp.sample_rate
 rgs_t = np.zeros_like(t)
-rel_rgs = pro.il0_rgs
-rgs_t[rel_rgs] = 0.5
+tx_first, tx_stop = get_tx_window(exp, cfg)
+rx_ipp_start = cfg.ipp_offset * exp.ipp_samps
+gate_indices = rx_ipp_start + tx_first + pro.range_gates[:: pro.decimation]
+rgs_t[gate_indices] = 0.5
 
 # Extract RX samples
 
-all_rx = np.ones_like(t_ipp) * 0.75
-all_rx[np.logical_or(t_ipp < exp.t_rx_start_usec * 1e-6, t_ipp > exp.t_rx_end_usec * 1e-6)] = 0
-all_rx[0] = 0
+rx_stop = int(exp.t_rx_end_usec / exp.t_samp_usec)
+all_rx = np.zeros_like(t_ipp)
+all_rx[rx_first:rx_stop] = 0.75
 vline_st = dict(ls="--", alpha=0.5)
 
 # Mark the tx and rx start and end for each ipp
 
 fig, ax = plt.subplots()
-for ind in range(4):
-    ax.axvline((exp.t_tx_start_usec + exp.t_ipp_usec * ind) * 1e-6, c="r", **vline_st)
-    ax.axvline((exp.t_tx_end_usec + exp.t_ipp_usec * ind) * 1e-6, c="r", **vline_st)
+for ind in range(pro.read_length // exp.ipp_samps):
+    ax.axvline((tx_first + exp.ipp_samps * ind) / exp.sample_rate, c="r", **vline_st)
+    ax.axvline((tx_stop + exp.ipp_samps * ind) / exp.sample_rate, c="r", **vline_st)
 
     ax.axvline((exp.t_rx_start_usec + exp.t_ipp_usec * ind) * 1e-6, c="b", **vline_st)
     ax.axvline((exp.t_rx_end_usec + exp.t_ipp_usec * ind) * 1e-6, c="b", **vline_st)
@@ -94,8 +70,8 @@ ax1.plot(t, rgs_t, "-g", alpha=0.5)
 
 # Mark the tx and rx start and end.
 
-ax1.axvline(exp.t_tx_start_usec * 1e-6, c="r", **vline_st)
-ax1.axvline(exp.t_tx_end_usec * 1e-6, c="r", **vline_st)
+ax1.axvline(tx_first / exp.sample_rate, c="r", **vline_st)
+ax1.axvline(tx_stop / exp.sample_rate, c="r", **vline_st)
 ax1.axvline(exp.t_rx_start_usec * 1e-6, c="b", **vline_st)
 ax1.axvline(exp.t_rx_end_usec * 1e-6, c="b", **vline_st)
 
@@ -109,4 +85,3 @@ ax1.set_title("Stencils - single")
 ax1.legend()
 ax1.set_xlabel("Time [s]")
 plt.show()
-tmp_dir.cleanup()
