@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import numpy as np
 import numpy.typing as npt
 import pytest
+from radardef.radar_stations.mu.experiments import mu_exp
 from radardef.types import ExpDef
 from scipy.constants import c
 
@@ -519,6 +520,36 @@ def test_configured_tx_delay_recovers_propagation_range(
         atol=PHASE_ATOL_RAD,
         err_msg="TX alignment changed the recovered echo phase",
     )
+
+
+def test_receive_only_mu_recovers_range_at_rx_start() -> None:
+    exp = mu_exp
+    receiver = get_reciver_chain(exp.fir_filter)
+    rx_first = exp.t_rx_start_usec // exp.t_samp_usec
+    subdivisions = 3
+    delay_adc = rx_first * receiver.decimation + receiver.decimation // subdivisions
+    adc_per_baud = exp.baud_length_usec * receiver.decimation // exp.t_samp_usec
+    adc_pulse = np.repeat(exp.code, adc_per_baud)
+    adc_echo = np.zeros(exp.ipp_samps * receiver.decimation, dtype=np.complex128)
+    adc_echo[delay_adc : delay_adc + adc_pulse.size] = adc_pulse * np.exp(1j * ECHO_PHASE_RAD)
+
+    # The MU loader zero-pads the unrecorded samples outside the receive interval.
+    recorded = receiver.model(adc_echo)
+    recorded[:rx_first] = 0
+    recorded[exp.t_rx_end_usec // exp.t_samp_usec :] = 0
+    delay_samples = delay_adc / receiver.decimation
+    cfg = _config(exp, delay_samples).copy(
+        min_range_gate=rx_first,
+        max_range_gate=-1,
+        range_gate_sub_resolution=subdivisions,
+        frequency_decimation=4,
+    )
+
+    process = _process(Impl.numpy, exp, cfg, recorded)
+    range_m, frequency_hz, phase_rad = _estimate(process)
+    assert range_m == pytest.approx(c * delay_samples / exp.sample_rate, abs=RANGE_ATOL_M, rel=0)
+    assert frequency_hz == pytest.approx(0, abs=DOPPLER_ATOL_HZ)
+    assert phase_rad == pytest.approx(ECHO_PHASE_RAD, abs=PHASE_ATOL_RAD)
 
 
 @pytest.mark.parametrize("modeled_tx", [False, True])
