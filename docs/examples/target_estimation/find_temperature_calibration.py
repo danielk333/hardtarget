@@ -22,6 +22,9 @@ import radardef
 from matplotlib import pyplot as plt
 from radardef.types import BeamType, EiscatUHFLocation
 
+from hardtarget.process.utils import aligned_ipp_bounds
+from hardtarget.types import Bounds
+
 DEFAULT_CALIBRATION_TEMPERATURE_K = 177.8
 
 
@@ -61,6 +64,7 @@ def parse_args() -> argparse.Namespace:
         help="Discard this many samples from each edge of the calibration gate",
     )
     parser.add_argument("--channel", type=int, default=0, help="Index into the experiment RX channels")
+    parser.add_argument("--samp-offset", type=int, default=0, help="File index of experiment sample zero")
     parser.add_argument("--output", type=Path, help="Save the diagnostic plot to this path")
     parser.add_argument("--no-show", action="store_true", help="Do not open the diagnostic plot")
     return parser.parse_args()
@@ -167,17 +171,19 @@ def main() -> None:
         raise ValueError("The experiment definition does not contain a calibration interval")
 
     channel = reader.exp_def.rx_channels[args.channel]
-    channel_start, channel_end = reader.bounds(channel)
     ipp_samples = reader.exp_def.ipp_samps
-    start_sample = channel_start + args.start_ipp * ipp_samples
-    available_ipps = (channel_end - start_sample) // ipp_samples
+    bounds = aligned_ipp_bounds(Bounds(*reader.bounds(channel)), ipp_samples, args.samp_offset)
+    start_sample = bounds.start + args.start_ipp * ipp_samples
+    available_ipps = (bounds.end - start_sample) // ipp_samples
     num_ipps = min(args.num_ipps, available_ipps)
     if num_ipps < 4:
         raise ValueError(f"Only {num_ipps} complete IPPs are available from --start-ipp")
     if num_ipps % 2:
         num_ipps -= 1
 
-    raw = reader.read(channel=channel, start_sample=start_sample, vector_length=num_ipps * ipp_samples)
+    raw = reader.read(
+        channel=channel, start_sample=start_sample + args.samp_offset, vector_length=num_ipps * ipp_samples
+    )
     if raw.ndim != 1:
         raw = np.asarray(raw).squeeze()
     pulses = raw.reshape((num_ipps, ipp_samples))

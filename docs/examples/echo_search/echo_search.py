@@ -67,7 +67,7 @@ out_data, exp_def, cfg_params, pro_params = load_analysed_data(output_path)
 # Then we can visualize it with different plots
 
 fig, ax = plt.subplots(3, 2)
-plotting.plot_echo_search(ax, exp_def, out_data, pro_params, limit=0.7)
+plotting.plot_echo_search(ax, exp_def, out_data, convert_axis=False, limit=0.7)
 #
 # plot raw data power in 2 blocks
 long_plot = ax[1, 0].get_gridspec()
@@ -83,6 +83,8 @@ _, handles = plotting.rti(
     log=True,
     relative_time=True,
     colorbar=False,
+    samp_offset=cfg_params.samp_offset,
+    tx_delay=cfg_params.tx_delay,
 )
 fig.set_size_inches(12, 10)
 #

@@ -107,12 +107,12 @@ axes[1].set_title("Sub step")
 receiver = get_reciver_chain(fir_filter)
 impulse = receiver_impulse_response(receiver)
 transition = phase_transition_model(impulse, receiver.decimation)
-transition_samples = np.arange(3, dtype=float)
+transition_samples = np.arange(-1, 2)
 offsets = np.linspace(0, 1, 201)
 
 fig, ax = plt.subplots()
 for sample in transition_samples:
-    ax.plot(offsets, transition(sample - offsets), label=f"Sample {sample:g}")
+    ax.plot(offsets, transition(sample + receiver.delay - offsets), label=f"Sample {sample:g}")
 ax.set(xlabel="Transition offset [output samples]", ylabel="Normalized amplitude")
 ax.legend()
 ax.grid()
@@ -126,9 +126,8 @@ observations = np.empty((adc_offsets.size, transition_samples.size))
 for index in range(adc_offsets.size):
     adc_signal = np.full(10 * receiver.decimation, -1, dtype=np.complex128)
     adc_signal[transition_start * receiver.decimation + index :] = 1
-    # Match the causal transition response used in this inversion example
-    recorded = receiver.causal_model(adc_signal)
-    observations[index] = recorded[transition_start + transition_samples.astype(int)].real
+    recorded = receiver.model(adc_signal)
+    observations[index] = recorded[transition_start + transition_samples].real
 
 rng = np.random.default_rng(124)
 phase_rad = 0.23
@@ -140,12 +139,15 @@ noisy_signal = np.exp(1j * phase_rad) * observations[true_index] + noise
 # Use the known phase here to isolate transition timing.
 
 points = (noisy_signal * np.exp(-1j * phase_rad)).real
-estimated_offset, offset_variance = fit_transition(points, transition, variances=np.full(3, noise_sigma**2))
+response_samples = transition_samples + receiver.delay
+estimated_offset, offset_variance = fit_transition(
+    points, transition, sample_indices=response_samples, variances=np.full(3, noise_sigma**2)
+)
 print(f"True transition offset: {true_offset:.6f} output samples")
 print(f"Fitted offset: {estimated_offset:.6f}, statistical sigma: {np.sqrt(offset_variance):.6f}")
 
 fig, axes = plt.subplots(2, 1, figsize=(9, 7))
-objective = np.sum((transition(transition_samples[:, None] - offsets) - points[:, None]) ** 2, axis=0)
+objective = np.sum((transition(response_samples[:, None] - offsets) - points[:, None]) ** 2, axis=0)
 axes[0].plot(offsets, objective)
 axes[0].axvline(true_offset, color="tab:red", label="True offset")
 axes[0].axvline(estimated_offset, color="tab:green", label="Fitted offset")
@@ -153,7 +155,7 @@ axes[0].set(xlabel="Transition offset [output samples]", ylabel="Sum of squared 
 axes[0].legend()
 axes[1].plot(transition_samples, observations[true_index], "o", label="Receiver output")
 axes[1].plot(transition_samples, points, "x", label="Noisy observations")
-axes[1].plot(transition_samples, transition(transition_samples - estimated_offset), ".-", label="Fit")
+axes[1].plot(transition_samples, transition(response_samples - estimated_offset), ".-", label="Fit")
 axes[1].set(xlabel="Output sample", ylabel="Normalized amplitude")
 axes[1].legend()
 fig.tight_layout()

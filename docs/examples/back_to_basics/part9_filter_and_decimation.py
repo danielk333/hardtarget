@@ -45,7 +45,8 @@ cutoff = 400e3
 numtaps = decim + 1  # filter order approximately same scale as decimation
 fir = signal.firwin(numtaps, cutoff, fs=fs)
 
-# Filter before decimation
+# This example shows the causal filter output to illustrate its effect on the
+# waveform. The package's receiver model compensates the group delay.
 x_filt = signal.lfilter(fir, 1.0, x)
 x_filt_dec = x_filt[::decim]
 

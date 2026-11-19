@@ -24,15 +24,17 @@ from hardtarget import (
     plotting,
     target_estimation,
 )
+from hardtarget.constants import ReceiverChainModel
 from hardtarget.data_simulation import simulate_h5
-from hardtarget.interferometry.types import DOACfgParams, DOAProParams, DOAVars
+from hardtarget.interferometry.types import DOACfgParams, DOAOutArgs, DOAProParams
 
 # ##Prerequisites
 # ---
 
 # Station and experiment specs
 station = Mu()
-experiment = mu_exp
+# TODO: The H5 simulator does not implement the receiver chain yet
+experiment = mu_exp.copy(fir_filter=ReceiverChainModel.none)
 # Temporary directory
 tmp_dir = tempfile.TemporaryDirectory()
 # Data directory
@@ -85,7 +87,7 @@ simulate_h5(
     beam_params=station.beam_parameters,
 )
 # Load the raw data so it's available if needed.
-data = station.load_data(data_path, exp_def=mu_exp, cache=False)
+data = station.load_data(data_path, exp_def=experiment, cache=False)
 assert data is not None, "Not possible to load data"
 
 # ## Analysis configuration
@@ -131,7 +133,7 @@ echo_search(
 out_data, exp_def, cfg_params, pro_params = load_analysed_data(output_path)
 #
 fig, ax = plt.subplots(2, 2)
-plotting.plot_echo_search(ax, exp_def, out_data, limit=0.6)
+plotting.plot_echo_search(ax, exp_def, out_data, convert_axis=False, limit=0.6)
 _, handles = plotting.rti(
     ax[1, 1],
     data,
@@ -139,6 +141,8 @@ _, handles = plotting.rti(
     log=True,
     relative_time=True,
     colorbar=False,
+    samp_offset=cfg_params.samp_offset,
+    tx_delay=cfg_params.tx_delay,
 )
 fig.set_size_inches(10, 10)
 
@@ -208,7 +212,7 @@ plotting.target_estimation_plots.plot_map(
 )
 fig.set_size_inches(10, 10)
 # Store ranges as it will be needed to visualise the true trajectory of the object
-ranges = out_data.r_vec
+ranges = out_data.ranges
 
 # ## Direction of arrival
 # ---
@@ -228,7 +232,7 @@ direction_of_arrival(
 # Load analysed data, here we also
 
 # load data
-output: tuple[DOAVars, ExpDef, DOACfgParams, DOAProParams] = load_analysed_data(output_path)
+output: tuple[DOAOutArgs, ExpDef, DOACfgParams, DOAProParams] = load_analysed_data(output_path)
 out_data, exp_def, cfg_params, pro_params = output
 # plot
 fig, ax = plt.subplots(2, 2)
