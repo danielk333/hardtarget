@@ -67,8 +67,8 @@ def tx_modulation_model(
         fill_value=0,
     )
 
-    # recorded TX already includes the causal receiver delay,
-    # so we _dont_ offset here with the receiver chain `.delay`
+    # Use the recorded timing, whether or not acquisition compensated the
+    # receiver delay. Applying `.delay` here would shift the reference twice!
     super_sample = np.arange(tx_signal.size)
 
     for ind in range(len(offsets)):
@@ -87,10 +87,14 @@ def simulate_pulse_code(
     start_samp: float = 0,
 ) -> npt.NDArray[np.complex128]:
 
-    # I code is 2 diemensional it is assumed that the signal lenght is more than 1 ipp
-
+    # Prevent floating point arithmitic from creating an additional sample 
+    #somewhere when it should not be there
+    nearest_sample = round(start_samp)
+    if np.isclose(start_samp, nearest_sample, rtol=0, atol=1e-8):
+        start_samp = nearest_sample
     t_usec = (np.arange(signal_length) - start_samp) * t_samp_usec
 
+    # If code is 2 diemensional it is assumed that more than 1 ipps are used
     code_2d = np.atleast_2d(code)
     num_pulses, code_length = code_2d.shape
 
@@ -163,7 +167,7 @@ def tx_signal_model(
     ipp_samps: int,
     read_length: int,
     bandwidth: float | None,
-    start_samp: int = 0,
+    start_samp: float = 0,
     sub_resolution: int | npt.NDArray[np.float64] = 1,
     filt: ReceiverChainModel | DigitalReceiverChain | str = ReceiverChainModel.b414d15_gaus,
     normalize: bool = False,
@@ -222,8 +226,7 @@ def tx_signal_model(
             inds = np.abs(signal) > 0
             signal[inds] = fsignal[inds]
 
-        # filter according to the receiver chain
-        # keeps the receivers causal delay, including its fractional part
+        # NOTE: receiver model already compensates its group delay
         signals[:, ind] = filt.model(signal)
 
     if normalize:

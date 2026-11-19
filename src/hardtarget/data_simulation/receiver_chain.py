@@ -130,13 +130,35 @@ class DigitalReceiverChain:
     """Describes the digital receiver-chain of a radar system,
     i.e. all the steps that occur after the initial ADC such as filtering and decimation.
 
-    delay is the causal group delay in output samples and may be fractional.
-    model includes this delay, it is not padding or trimmed
+    Delay is the causal group delay in output samples and may be fractional.
+
+    IMPORTANT NOTE! The model compensates the causal delay by padding the input signal and
+    offsetting the output sample to _perfectly_ compensate for the causal delay even when fractional.
     """
 
-    model: PulseFilter = lambda x: x
+    causal_model: PulseFilter = lambda x: x
     delay: float = 0
     decimation: int = 1
+
+    def model(self, x: npt.NDArray[np.complexfloating]) -> npt.NDArray[np.complexfloating]:
+        """Filter and decimate, with output sample n referenced to input sample n * decimation, i.e.
+        compensated for causal delay.
+        """
+        input_delay = round(self.delay * self.decimation)
+        if not np.isclose(input_delay, self.delay * self.decimation):
+            raise ValueError("Receiver delay must be an integer number of ADC samples")
+        if input_delay == 0:
+            return self.causal_model(x)
+
+        output_shift = int(np.ceil(self.delay))
+
+        # Padding produces the required decimation offset even when the group delay is
+        # fractional in output samples, without interpolating filtered data!
+        leading_padding = output_shift * self.decimation - input_delay
+        padded = np.pad(x, (leading_padding, input_delay))
+
+        output_length = (x.size + self.decimation - 1) // self.decimation
+        return self.causal_model(padded)[output_shift : output_shift + output_length]
 
 
 def triangular_fir_chain(decimation: int = 15) -> DigitalReceiverChain:
@@ -153,14 +175,14 @@ def triangular_fir_chain(decimation: int = 15) -> DigitalReceiverChain:
         filtered = sc_signal.lfilter(taps, [1.0], x)  # type: ignore[attr-defined]
         return filtered[::decimation]
 
-    return DigitalReceiverChain(model=model, delay=1, decimation=decimation)
+    return DigitalReceiverChain(causal_model=model, delay=1, decimation=decimation)
 
 
 TriangularFIRFilter = triangular_fir_chain()
 
 
 B414d15Filter = DigitalReceiverChain(
-    model=lambda x: b414d15_gaus(
+    causal_model=lambda x: b414d15_gaus(
         x, h_stages=5, h_drate=4, f_taps=2, f_esym=1, f_drate=2, taps=[0x29F17, 0x53E2D]
     ),  # TODO: Hardcoded for now, should be read from FIR file.
     delay=1,
@@ -169,7 +191,9 @@ B414d15Filter = DigitalReceiverChain(
 
 # The causal group delay is (6 * (30 - 1) + 30 * (4 - 1)) / 2 = 132
 # input samples, or 132 / 120 = 1.1 output samples.
-MuPost2004Filter = DigitalReceiverChain(model=mu_radar_filter_post_2004, delay=132 / 120, decimation=120)
+MuPost2004Filter = DigitalReceiverChain(
+    causal_model=mu_radar_filter_post_2004, delay=132 / 120, decimation=120
+)
 
 
 def get_reciver_chain(model: ReceiverChainModel | str) -> DigitalReceiverChain:
