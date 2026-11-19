@@ -15,6 +15,7 @@ import numpy as np
 import numpy.typing as npt
 
 from hardtarget.constants import AnalysisMethod, ConfigSubSection, MethodLib
+from hardtarget.data_simulation.receiver_chain import get_reciver_chain
 from hardtarget.types import CfgParams, ExpDef, GenericCfg, Impl, IsDataclass, ProParams
 
 
@@ -133,6 +134,31 @@ def extract_config_params_from_derived_object(cfg_derived: CfgParams) -> CfgPara
         base[key.name] = derived[key.name]
 
     return CfgParams(**base)
+
+
+def get_tx_window(exp_def: ExpDef, cfg_params: CfgParams) -> tuple[int, int]:
+    """TX window in read coordinates, including the complete filtered pulse."""
+    delay = get_reciver_chain(exp_def.fir_filter).delay
+
+    # Some processing configs don't have these, in that case they can be =1
+    frequency_decimation = getattr(cfg_params, "frequency_decimation", 1)
+    subdivisions = getattr(cfg_params, "range_gate_sub_resolution", 1)
+
+    pulse_samples = int((exp_def.t_tx_end_usec - exp_def.t_tx_start_usec) / exp_def.t_samp_usec)
+    tx_position = exp_def.t_tx_start_usec / exp_def.t_samp_usec + cfg_params.tx_delay
+    tx_start = int(np.floor(tx_position))
+    fractional_position = tx_position - tx_start
+
+    left_padding = int(np.ceil(delay))
+    right_padding = int(np.ceil(delay + fractional_position + (subdivisions - 1) / subdivisions))
+    # Compensate padding for the frequency_decimation later so that when we decimate we dont run
+    # into problems!
+    left_padding = ((left_padding + frequency_decimation - 1) // frequency_decimation) * frequency_decimation
+    right_padding = (
+        (right_padding + frequency_decimation - 1) // frequency_decimation
+    ) * frequency_decimation
+
+    return tx_start - left_padding, tx_start + pulse_samples + right_padding
 
 
 def compute_process_params(

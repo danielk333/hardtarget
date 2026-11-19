@@ -131,3 +131,17 @@ def sample_interval_to_closest_ipp(sample_bounds: Bounds, ipp_samps: int) -> Bou
         end = end - (end % ipp_samps)
 
     return Bounds(start, end)
+
+
+def aligned_ipp_bounds(
+    file_bounds: Bounds, ipp_samps: int, samp_offset: int = 0, request: Bounds | None = None
+) -> Bounds:
+    """Return complete IPPs in experiment coordinates within the file limits"""
+    first_sample = file_bounds.start - samp_offset
+    first_ipp = -(-first_sample // ipp_samps) * ipp_samps
+    end = file_bounds.end - samp_offset
+    start = max(0, first_ipp)
+    if request is not None:
+        start = max(start, request.start)
+        end = min(end, request.end)
+    return sample_interval_to_closest_ipp(Bounds(start, max(start, end)), ipp_samps)
