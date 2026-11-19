@@ -2,6 +2,9 @@ import datetime as dt
 import tempfile
 from pathlib import Path
 
+import numpy as np
+from scipy.constants import c
+
 from hardtarget.constants import ConfigSubSection
 from hardtarget.echo_search.types import EchoSearchCfgParams
 from hardtarget.optimization.types import OptimizeCfgParams
@@ -9,7 +12,27 @@ from hardtarget.process.configuration import extract_config_section, load_config
 from hardtarget.process.utils import sample_interval_to_closest_ipp
 from hardtarget.target_estimation.gmf.types import GMFCfgParams, TargetEstimationCfgParams
 from hardtarget.types import Bounds, CfgParams
+from hardtarget.utils.light_time import solve_light_time
 from hardtarget.utils.time_conversion import time_interval_to_sample_bound
+
+
+def test_light_time_for_constant_radial_velocity():
+    epochs = np.array([0.0, 0.2, 34.0])
+    initial_range_m = 1e6
+    range_rate_m_s = 4e3
+
+    def separation_m(t):
+        return initial_range_m + range_rate_m_s * t
+
+    range_at_epoch = separation_m(epochs)
+    for transmission, denominator in [(False, c + range_rate_m_s), (True, c - range_rate_m_s)]:
+        np.testing.assert_allclose(
+            solve_light_time(epochs, separation_m, transmission=transmission),
+            range_at_epoch / denominator,
+            rtol=0,
+            atol=1e-12,
+            err_msg=f"Incorrect constant-velocity light time with {transmission=}",
+        )
 
 
 def test_time_interval_to_sample_bounds():
