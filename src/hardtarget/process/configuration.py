@@ -137,7 +137,7 @@ def extract_config_params_from_derived_object(cfg_derived: CfgParams) -> CfgPara
 
 
 def get_tx_window(exp_def: ExpDef, cfg_params: CfgParams) -> tuple[int, int]:
-    """TX window in read coordinates, including the complete filtered pulse."""
+    """Return the padded TX matching window in read coordinates."""
     delay = get_reciver_chain(exp_def.fir_filter).delay
 
     # Some processing configs don't have these, in that case they can be =1
@@ -151,9 +151,15 @@ def get_tx_window(exp_def: ExpDef, cfg_params: CfgParams) -> tuple[int, int]:
 
     left_padding = int(np.ceil(delay))
     right_padding = int(np.ceil(delay + fractional_position + (subdivisions - 1) / subdivisions))
-    # Compensate padding for the frequency_decimation later so that when we decimate we dont run
-    # into problems!
+    # Align the padding to the frequency decimation blocks.
     left_padding = ((left_padding + frequency_decimation - 1) // frequency_decimation) * frequency_decimation
+    if exp_def.tx_channel is None and 0 <= tx_start < left_padding:
+        # With modeled TX, match only the template samples at or after IPP start.
+        # Both the template and its delayed RX window use this same origin.
+        stop = tx_start + pulse_samples + right_padding
+        stop = ((stop + frequency_decimation - 1) // frequency_decimation) * frequency_decimation
+        return 0, stop
+
     right_padding = (
         (right_padding + frequency_decimation - 1) // frequency_decimation
     ) * frequency_decimation
