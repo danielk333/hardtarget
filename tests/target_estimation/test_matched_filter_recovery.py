@@ -80,6 +80,8 @@ def _recording(
     n_ipp: int = 1,
     tx_phase_rad: float = 0.0,
     tx_offset_hz: float = 0.0,
+    tx_delay_samples: float = 0.0,
+    compensate_receiver_delay: bool = True,
 ) -> tuple[npt.NDArray, npt.NDArray]:
     """Independent ADC signal sampling"""
 
@@ -98,7 +100,7 @@ def _recording(
     pulse_time_s = np.arange(adc_pulse_samples) * adc_interval_s
     tx_input = np.zeros(adc_count, dtype=np.complex128)
     for ipp in range(n_ipp):
-        first = (ipp * exp.ipp_samps + TX_START_SAMPLES) * adc_per_sample
+        first = round((ipp * exp.ipp_samps + TX_START_SAMPLES + tx_delay_samples) * adc_per_sample)
         tx_input[first : first + adc_pulse_samples] = np.repeat(
             exp.code[ipp % len(exp.code)], SAMPLES_PER_BAUD * adc_per_sample
         ) * np.exp(1j * (tx_phase_rad + 2 * np.pi * tx_offset_hz * pulse_time_s))
@@ -107,8 +109,9 @@ def _recording(
     rx_input[adc_delay:] = tx_input[:-adc_delay]
     adc_time_s = np.arange(adc_count) * adc_interval_s
     rx_input *= np.exp(1j * (phase_rad + 2 * np.pi * doppler_hz * adc_time_s))
-    recorded_tx = receiver.model(tx_input)
-    recorded_rx = receiver.model(rx_input)
+    filter_signal = receiver.model if compensate_receiver_delay else receiver.causal_model
+    recorded_tx = filter_signal(tx_input)
+    recorded_rx = filter_signal(rx_input)
     return recorded_tx, recorded_tx + recorded_rx
 
 
@@ -134,7 +137,9 @@ def _process(implementation: Impl, exp: ExpDef, cfg: GMFCfgParams, recorded: npt
         exp_def=exp,
         cache_state=False,
         epoch_bounds=(0, recorded.size * exp.t_samp_usec),
+        bounds=lambda channel: (0, recorded.size),
         read=lambda channel, start, length: recorded[start : start + length].copy(),
+        pointing=lambda start: SimpleNamespace(azimuth=0.0, elevation=90.0),
     )
     return GMFProcess(cfg, reader, impl=implementation)
 
@@ -143,6 +148,23 @@ def _estimate(process: GMFProcess, first_sample: int = 0) -> tuple[float, float,
     out = process.analyse_ipps(first_sample)
     peak = np.argmax(out.mf_responses)
     return (process.pro_params.ranges[peak], out.doppler_frequencies[peak], out.phases[peak])
+
+
+def test_file_offset_preserves_integration_timestamps_and_bounds() -> None:
+    exp = _experiment()
+    _, recorded = _recording(exp, PROPAGATION_SAMPLES, n_ipp=2)
+    samp_offset = 3
+    # The file has room for three IPPs by size, but only two complete IPPs
+    # after skipping the extra samples at the beginning.
+    recording = np.pad(recorded, (samp_offset, exp.ipp_samps - samp_offset))
+    cfg = _config(exp, PROPAGATION_SAMPLES).copy(samp_offset=samp_offset)
+    process = _process(Impl.numpy, exp, cfg, recording)
+    result = process.run(comm_rank=0, comm_size=1)
+    output, _, _, _ = result["data"][0]
+    np.testing.assert_allclose(
+        output.t, [0.0, exp.t_ipp_usec * 1e-6], rtol=0, atol=1e-10,
+        err_msg="File with samp_offset shifted output times or it includs an incomplete IPP",
+    )
 
 
 def _gaussian_recovery(implementation: Impl, modeled_tx: bool, amplitude: float, sigma: float) -> MFOutArgs:
@@ -384,7 +406,10 @@ def test_tx_extraction_or_generation(modeled_tx: bool, receiver_model: ReceiverC
     tx, recorded = _recording(exp, PROPAGATION_SAMPLES, tx_phase_rad=tx_phase_rad, tx_offset_hz=tx_offset_hz)
     process = _process(Impl.numpy, exp, cfg, recorded)
     extracted = process.get_data(0, process.pro_params.read_length)
-    expected_tx = tx[TX_START_SAMPLES : TX_START_SAMPLES + CODE.size * SAMPLES_PER_BAUD]
+    padding = int(np.ceil(get_reciver_chain(receiver_model).delay))
+    expected_tx = tx[
+        TX_START_SAMPLES - padding : TX_START_SAMPLES + CODE.size * SAMPLES_PER_BAUD + padding
+    ]
 
     # This checks GMFProcess extraction/generation
     # TODO: we probably dont want to enforce exact tx simulation replication with ours here? or do
@@ -396,6 +421,98 @@ def test_tx_extraction_or_generation(modeled_tx: bool, receiver_model: ReceiverC
         atol=1e-7,
         err_msg=f"TX does not match the recorded waveform with receiver {receiver_model}",
     )
+    # Since we have no noise, this actually checks if we got the entire pulse
+    np.testing.assert_allclose(
+        np.sum(np.abs(extracted.tx[:, 0]) ** 2), np.sum(np.abs(tx) ** 2), rtol=1e-6,
+        err_msg="TX extraction discarded part of the filtered pulse",
+    )
+
+
+@pytest.mark.parametrize("receiver_model", RECEIVERS)
+@pytest.mark.parametrize("modeled_tx", [False, True], ids=["observed_tx", "modeled_tx"])
+@pytest.mark.parametrize("compensate_receiver_delay", [False, True], ids=["causal_data", "compensated_data"])
+@pytest.mark.parametrize("read_offset", [0, 3])
+def test_configured_tx_delay_recovers_propagation_range(
+    receiver_model: ReceiverChainModel,
+    modeled_tx: bool,
+    compensate_receiver_delay: bool,
+    read_offset: int,
+) -> None:
+    """A known TX trigger shift and acquisition delay must not become target range."""
+    exp = _experiment(receiver_model)
+    receiver = get_reciver_chain(receiver_model)
+    trigger_delay = 2 + 1 / 3
+    tx_delay = trigger_delay + (0 if compensate_receiver_delay else receiver.delay)
+    cfg = _config(exp, PROPAGATION_SAMPLES).copy(
+        n_ipp=2,
+        # Include some random float point error to check it does not break processing
+        tx_delay=tx_delay + 1e-11,
+        samp_offset=read_offset,
+        tx_signal_model=modeled_tx,
+        range_gate_sub_resolution=3,
+    )
+    recorded_tx, recorded = _recording(
+        exp,
+        PROPAGATION_SAMPLES,
+        n_ipp=4,
+        tx_delay_samples=trigger_delay,
+        compensate_receiver_delay=compensate_receiver_delay,
+    )
+    process = _process(Impl.numpy, exp, cfg, np.pad(recorded, (read_offset, 0)))
+    first_sample = exp.ipp_samps
+    extracted = process.get_data(first_sample, process.pro_params.read_length)
+    # Since we have no noise, this actually checks if we got the entire pulse
+    np.testing.assert_allclose(
+        np.sum(np.abs(extracted.tx[:, 0]) ** 2),
+        np.sum(np.abs(recorded_tx[first_sample : first_sample + process.pro_params.read_length]) ** 2),
+        rtol=1e-6,
+        err_msg="Configured TX window discarded filtered pulse energy",
+    )
+    range_m, frequency_hz, phase_rad = _estimate(process, first_sample)
+    np.testing.assert_allclose(
+        range_m,
+        PROPAGATION_SAMPLES * c / exp.sample_rate,
+        rtol=0,
+        atol=RANGE_ATOL_M,
+        err_msg="TX trigger/filter delay leaked into the propagation range",
+    )
+    np.testing.assert_allclose(
+        frequency_hz,
+        0,
+        rtol=0,
+        atol=DOPPLER_ATOL_HZ,
+        err_msg="TX alignment introduced spurious Doppler for a stationary target",
+    )
+    np.testing.assert_allclose(
+        np.angle(np.exp(1j * (phase_rad - ECHO_PHASE_RAD))),
+        0,
+        atol=PHASE_ATOL_RAD,
+        err_msg="TX alignment changed the recovered echo phase",
+    )
+
+
+@pytest.mark.parametrize("modeled_tx", [False, True])
+def test_default_range_limit_includes_last_complete_echo(modeled_tx: bool) -> None:
+    exp = _experiment()
+    delay = IPP_SAMPLES - TX_START_SAMPLES - CODE.size * SAMPLES_PER_BAUD
+    _, recorded = _recording(exp, delay, n_ipp=2)
+    # TODO: we should probably allow partial echoes in the future, then this test needs to change
+    cfg = _config(exp, delay).copy(
+        n_ipp=2,
+        min_range_gate=delay - 2,
+        max_range_gate=-1,
+        tx_signal_model=modeled_tx,
+    )
+    process = _process(Impl.numpy, exp, cfg, recorded)
+    range_m, frequency_hz, _ = _estimate(process)
+    np.testing.assert_allclose(
+        range_m,
+        delay * c / exp.sample_rate,
+        rtol=0,
+        atol=RANGE_ATOL_M,
+        err_msg="Default range limit omitted the last complete echo or crossed an IPP limit",
+    )
+    np.testing.assert_allclose(frequency_hz, 0, atol=DOPPLER_ATOL_HZ)
 
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
@@ -500,9 +617,9 @@ def test_read_origin_stepped_gates_and_ipp_gaps(
         min_range_gate=PROPAGATION_SAMPLES - search_steps * range_step,
         max_range_gate=PROPAGATION_SAMPLES + search_steps * range_step + 1,
     )
-    first_sample = exp.ipp_samps + read_offset
+    first_sample = exp.ipp_samps
     _, recorded = _recording(exp, PROPAGATION_SAMPLES, doppler_hz, n_ipp=n_ipp + 2)
-    process = _process(implementation, exp, cfg, recorded)
+    process = _process(implementation, exp, cfg, np.pad(recorded, (read_offset, 0)))
     range_m, frequency_hz, phase_rad = _estimate(process, first_sample)
     expected_phase = ECHO_PHASE_RAD + 2 * np.pi * doppler_hz * first_sample / exp.sample_rate
     residuals = (
