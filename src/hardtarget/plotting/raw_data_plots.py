@@ -11,9 +11,10 @@ from radardef import DataLoader, ExpDef
 from scipy import constants
 from scipy.fft import fft, fftfreq
 
-from hardtarget.process.utils import sample_interval_to_closest_ipp
-from hardtarget.types import Bounds
-from hardtarget.utils.range_conversion import unit_to_range_gate
+from hardtarget.process.configuration import get_tx_window
+from hardtarget.process.utils import aligned_ipp_bounds
+from hardtarget.types import Bounds, CfgParams
+from hardtarget.utils.range_conversion import unit_to_SI
 from hardtarget.utils.time_conversion import time_interval_to_sample_bound, ts_from_str
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,8 @@ def rti(
     monostatic: bool = False,
     colorbar: bool = True,
     pcolormesh_kw: dict = {},
+    samp_offset: int = 0,
+    tx_delay: float = 0.0,
 ) -> tuple[Axes, list[QuadMesh]]:
     """
     Simple function to plot the range-time intensity information of complex raw voltage data.
@@ -58,6 +61,8 @@ def rti(
         monostatic(optional): Receiver and tranceiver located at the same location.
         colorbar(optional): Adds a colorbar to the plot.
         pcolormesh_kw(optional): pcolormesh kwargs.
+        samp_offset: File index of experiment sample zero.
+        tx_delay: TX offset from the nominal position in recorded samples.
 
     Returns:
         Axis and pmesh
@@ -76,7 +81,8 @@ def rti(
             end_time = float(end_time)
 
     # Extract bounds
-    if start_time or end_time:
+    request_bounds = None
+    if start_time is not None or end_time is not None:
         request_bounds = time_interval_to_sample_bound(
             time_bounds=(
                 data_loader.epoch_bounds.ts_start_usec * 1e-6,
@@ -87,10 +93,12 @@ def rti(
             sample_rate=data_loader.exp_def.sample_rate,
             relative_time=relative_time,
         )
-    else:
-        request_bounds = Bounds(*data_loader.bounds(data_loader.exp_def.rx_channels[0]))
-
-    samp_bounds = sample_interval_to_closest_ipp(request_bounds, data_loader.exp_def.ipp_samps)
+    samp_bounds = aligned_ipp_bounds(
+        Bounds(*data_loader.bounds(data_loader.exp_def.rx_channels[0])),
+        data_loader.exp_def.ipp_samps,
+        samp_offset,
+        request_bounds,
+    )
 
     # Extract data within bounds
     n_samp = samp_bounds.end - samp_bounds.start
@@ -100,7 +108,7 @@ def rti(
         )
 
     data_vec = data_loader.read(
-        channel=data_loader.exp_def.rx_channels, start_sample=samp_bounds.start, vector_length=n_samp
+        channel=data_loader.exp_def.rx_channels, start_sample=samp_bounds.start + samp_offset, vector_length=n_samp
     )
 
     if data_vec.ndim > 1:
@@ -112,8 +120,7 @@ def rti(
 
     t_rx_start_samp = usec_to_sample(data_loader.exp_def.t_rx_start_usec)
     t_rx_end_samp = usec_to_sample(data_loader.exp_def.t_rx_end_usec)
-    t_tx_start_samp = usec_to_sample(data_loader.exp_def.t_tx_start_usec)
-    t_tx_end_samp = usec_to_sample(data_loader.exp_def.t_tx_end_usec)
+    t_tx_start_samp, t_tx_end_samp = get_tx_window(data_loader.exp_def, CfgParams(tx_delay=tx_delay))
     t_cal_on_samp = (
         usec_to_sample(int(data_loader.exp_def.t_cal_on_usec))
         if data_loader.exp_def.t_cal_on_usec is not None
@@ -126,7 +133,8 @@ def rti(
     )
 
     samp_vec = np.arange(data_loader.exp_def.ipp_samps)
-    rg_vec = np.arange(t_rx_start_samp, t_rx_end_samp, 1) - t_tx_start_samp
+    tx_position = data_loader.exp_def.t_tx_start_usec / data_loader.exp_def.t_samp_usec + tx_delay
+    rg_vec = np.arange(t_rx_start_samp, t_rx_end_samp) - tx_position
     rt_vec = rg_vec / data_loader.exp_def.sample_rate
 
     if monostatic:
@@ -143,7 +151,7 @@ def rti(
     data_ipp_vec = data_vec.reshape(mat_shape)
 
     il0_rg0, il0_rg1 = extract_requested_range_gates(
-        start_range_gate, end_range_gate, range_gate_unit, data_loader.exp_def
+        start_range_gate, end_range_gate, range_gate_unit, data_loader.exp_def, tx_delay
     )
     assert il0_rg0 >= t_rx_start_samp, (
         f"requested start range gate {il0_rg0} before measurement start {t_rx_start_samp}"
@@ -165,9 +173,10 @@ def rti(
 
     # Remove tx-signal (if it exists) and null calibration signal
     if not keep_tx:
-        tx_samps = np.logical_and(samp_vec <= t_tx_end_samp, samp_vec >= t_tx_start_samp)
+        tx_samps = np.logical_and(samp_vec < t_tx_end_samp, samp_vec >= t_tx_start_samp)
         data_ipp_vec[:, tx_samps] = 0
-        data_ipp_vec[:, t_cal_on_samp:t_cal_off_samp] = 0
+        cal_samps = (samp_vec >= t_cal_on_samp) & (samp_vec < t_cal_off_samp)
+        data_ipp_vec[:, cal_samps] = 0
 
     # Calculate signal power
     with warnings.catch_warnings():
@@ -208,12 +217,14 @@ def fti(
     keep_tx: bool = False,
     axis_units: bool = False,
     log: bool = False,
-    start_range_gate: int | None = None,
-    end_range_gate: int | None = None,
+    start_range_gate: int | float | None = None,
+    end_range_gate: int | float | None = None,
     range_gate_unit: str = "sample",
     monostatic: bool = False,
     colorbar: bool = True,
     pcolormesh_kw: dict = {},
+    samp_offset: int = 0,
+    tx_delay: float = 0.0,
 ) -> tuple[Axes, list[QuadMesh]]:
     """
     Simple function to plot the frequency-time intensity information of complex raw voltage data.
@@ -238,6 +249,8 @@ def fti(
         monostatic(optional): Receiver and tranceiver located at the same location.
         colorbar(optional): Adds a colorbar to the plot.
         pcolormesh_kw(optional): pcolormesh kwargs.
+        samp_offset: File index of experiment sample zero.
+        tx_delay: TX offset from the nominal position in recorded samples.
 
     Returns:
         Axis and pmesh
@@ -256,25 +269,31 @@ def fti(
             end_time = float(end_time)
 
     # Extract bounds
-    if start_time or end_time:
+    request_bounds = None
+    if start_time is not None or end_time is not None:
         request_bounds = time_interval_to_sample_bound(
-            time_bounds=Bounds(
-                int(data_loader.epoch_bounds.ts_start_usec), int(data_loader.epoch_bounds.ts_end_usec)
+            time_bounds=(
+                data_loader.epoch_bounds.ts_start_usec * 1e-6,
+                data_loader.epoch_bounds.ts_end_usec * 1e-6,
             ),
             start_time=start_time,
             end_time=end_time,
             sample_rate=data_loader.exp_def.sample_rate,
             relative_time=relative_time,
         )
-    else:
-        request_bounds = Bounds(*data_loader.bounds(data_loader.exp_def.rx_channels[0]))
-
-    samp_bounds = sample_interval_to_closest_ipp(request_bounds, data_loader.exp_def.ipp_samps)
+    samp_bounds = aligned_ipp_bounds(
+        Bounds(*data_loader.bounds(data_loader.exp_def.rx_channels[0])),
+        data_loader.exp_def.ipp_samps,
+        samp_offset,
+        request_bounds,
+    )
 
     # Extract data within bounds
     n_samp = samp_bounds.end - samp_bounds.start
+    if n_samp == 0:
+        raise ValueError("No complete IPPs within the requested plot interval")
     data_vec = data_loader.read(
-        channel=data_loader.exp_def.rx_channels, start_sample=samp_bounds.start, vector_length=n_samp
+        channel=data_loader.exp_def.rx_channels, start_sample=samp_bounds.start + samp_offset, vector_length=n_samp
     )
 
     if data_vec.ndim > 1:
@@ -286,8 +305,7 @@ def fti(
 
     t_rx_start_samp = usec_to_sample(data_loader.exp_def.t_rx_start_usec)
     t_rx_end_samp = usec_to_sample(data_loader.exp_def.t_rx_end_usec)
-    t_tx_start_samp = usec_to_sample(data_loader.exp_def.t_tx_start_usec)
-    t_tx_end_samp = usec_to_sample(data_loader.exp_def.t_tx_end_usec)
+    t_tx_start_samp, t_tx_end_samp = get_tx_window(data_loader.exp_def, CfgParams(tx_delay=tx_delay))
     t_cal_on_samp = (
         usec_to_sample(int(data_loader.exp_def.t_cal_on_usec))
         if data_loader.exp_def.t_cal_on_usec is not None
@@ -299,12 +317,9 @@ def fti(
         else 0
     )
 
-    range_T = t_tx_start_samp / data_loader.exp_def.sample_rate
     samp_vec = np.arange(data_loader.exp_def.ipp_samps)
-    rt_vec = np.arange(t_rx_end_samp - t_rx_start_samp) * data_loader.exp_def.t_samp_usec - range_T
 
     if monostatic:
-        rt_vec *= 0.5
         if start_range_gate is not None:
             start_range_gate *= 2
         if end_range_gate is not None:
@@ -314,7 +329,7 @@ def fti(
     data_ipp_vec = data_vec.reshape(mat_shape).T
 
     il0_rg0, il0_rg1 = extract_requested_range_gates(
-        start_range_gate, end_range_gate, range_gate_unit, data_loader.exp_def
+        start_range_gate, end_range_gate, range_gate_unit, data_loader.exp_def, tx_delay
     )
     assert il0_rg0 >= t_rx_start_samp, (
         f"requested start range gate {il0_rg0} before measurement start {t_rx_start_samp}"
@@ -335,9 +350,10 @@ def fti(
 
     # Remove tx-signal (if it exists) and null calibration signal
     if not keep_tx:
-        tx_samps = np.logical_and(samp_vec <= t_tx_end_samp, samp_vec >= t_tx_start_samp)
+        tx_samps = np.logical_and(samp_vec < t_tx_end_samp, samp_vec >= t_tx_start_samp)
         data_ipp_vec[tx_samps, :] = 0
-        data_ipp_vec[t_cal_on_samp:t_cal_off_samp, :] = 0
+        cal_samps = (samp_vec >= t_cal_on_samp) & (samp_vec < t_cal_off_samp)
+        data_ipp_vec[cal_samps, :] = 0
 
     # Calculate spectrums
     powspec = np.abs(np.fft.fftshift(fft(data_ipp_vec, axis=0), axes=(0,)))
@@ -376,25 +392,16 @@ def extract_requested_range_gates(
     end_range_gate: int | float | None,
     range_gate_unit: str,
     exp_def: ExpDef,
+    tx_delay: float = 0.0,
 ) -> tuple[int, int]:
-    if start_range_gate is None:
-        il0_rg0 = exp_def.t_rx_start_usec / exp_def.t_samp_usec
-    else:
-        rg0 = unit_to_range_gate(
-            val=start_range_gate,
-            unit=range_gate_unit,
-            sample_rate=exp_def.sample_rate,
-        )
-        il0_rg0 = rg0 + (exp_def.t_tx_start_usec / exp_def.t_samp_usec)
+    tx_position = exp_def.t_tx_start_usec / exp_def.t_samp_usec + tx_delay
 
-    if end_range_gate is None:
-        il0_rg1 = exp_def.t_rx_end_usec / exp_def.t_samp_usec
-    else:
-        rg1 = unit_to_range_gate(
-            val=end_range_gate,
-            unit=range_gate_unit,
-            sample_rate=exp_def.sample_rate,
-        )
-        il0_rg1 = rg1 + (exp_def.t_tx_start_usec / exp_def.t_samp_usec)
+    def to_sample(gate: int | float | None, default_usec: int | float) -> int:
+        if gate is None:
+            return int(default_usec / exp_def.t_samp_usec)
+        lag = gate
+        if range_gate_unit != "sample":
+            lag = unit_to_SI(gate, range_gate_unit) * exp_def.sample_rate / constants.c
+        return int(np.ceil(tx_position + lag))
 
-    return int(il0_rg0), int(il0_rg1)
+    return to_sample(start_range_gate, exp_def.t_rx_start_usec), to_sample(end_range_gate, exp_def.t_rx_end_usec)

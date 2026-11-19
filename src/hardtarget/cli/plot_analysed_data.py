@@ -48,7 +48,8 @@ def plot_analysed_data(
     match pro.method:
         case AnalysisMethod.echo_search:
             fig, ax = plt.subplots(2, 2)
-            plotting.plot_echo_search(ax, exp, out, limit=detection_limit)
+            # TODO: convert_axis False for now until fixed
+            plotting.plot_echo_search(ax, exp, out, convert_axis=False, limit=detection_limit)
             plt.show()
         case AnalysisMethod.direction_of_arrival:
             fig, ax = plt.subplots(3, 2)

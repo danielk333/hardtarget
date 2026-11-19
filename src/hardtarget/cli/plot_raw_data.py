@@ -40,6 +40,8 @@ def parser_build(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     parser.add_argument("--log", action="store_true")
     parser.add_argument("--keep-tx", action="store_true")
     parser.add_argument("--monostatic", action="store_true")
+    parser.add_argument("--samp-offset", type=int, default=0, help="File index of experiment sample zero")
+    parser.add_argument("--tx-delay", type=float, default=0.0, help="TX offset in recorded samples")
     parser.add_argument(
         "--start-range",
         default=None,
@@ -111,6 +113,8 @@ def main(args: argparse.Namespace) -> None:
                 range_gate_unit=args.unit.strip().lower(),
                 monostatic=args.monostatic,
                 keep_tx=args.keep_tx,
+                samp_offset=args.samp_offset,
+                tx_delay=args.tx_delay,
             )
 
             plt.show()

@@ -8,11 +8,12 @@ import logging
 import tempfile
 from pathlib import Path
 
-import numpy as np
 from radardef import RadarDef
 from radardef.types import SourceFormat
 from scipy import constants
 
+from hardtarget.process.configuration import get_tx_window
+from hardtarget.target_estimation.gmf.types import GMFCfgParams
 from hardtarget.types import ParserArgs, SubParser
 from hardtarget.utils.range_conversion import SI_to_unit, unit_to_SI
 
@@ -44,6 +45,9 @@ def range_gates_parser_build(parser: argparse.ArgumentParser) -> argparse.Argume
         help="Unit for start and end ranges",
         default="km",
     )
+    parser.add_argument("--tx-delay", type=float, default=0.0, help="TX offset in recorded samples")
+    parser.add_argument("-S", "--range-gate-sub-resolution", type=int, default=1)
+    parser.add_argument("--frequency-decimation", type=int, default=1)
     return parser
 
 
@@ -70,74 +74,36 @@ def range_gates_main(args: argparse.Namespace) -> None:
             logger.warning(f"Not possible to read data from path: {args.path}")
             return
 
-    sample_rate = 1 / (data_loader.exp_def.t_samp_usec * 1e-6)
-    rx_start = data_loader.exp_def.t_rx_start_usec if data_loader.exp_def.t_rx_start_usec is not None else 0
-    rx_end = data_loader.exp_def.t_rx_end_usec if data_loader.exp_def.t_rx_end_usec is not None else 0
-    tx_start = data_loader.exp_def.t_tx_start_usec if data_loader.exp_def.t_tx_start_usec is not None else 0
-    tx_end = data_loader.exp_def.t_tx_end_usec if data_loader.exp_def.t_tx_end_usec is not None else 0
-
-    T_rx_start_samp = np.round(rx_start * 1e-6 * sample_rate).astype(np.int64)
-    T_rx_end_samp = np.round(rx_end * 1e-6 * sample_rate).astype(np.int64)
-    T_tx_start_samp = np.round(tx_start * 1e-6 * sample_rate).astype(np.int64)
-    T_tx_end_samp = np.round(tx_end * 1e-6 * sample_rate).astype(np.int64)
-
-    il0_rgs_min = T_tx_start_samp + 1
-    il0_rgs_max = T_rx_end_samp
-    rgs_min = il0_rgs_min - (T_tx_start_samp + 1)
-    rgs_max = il0_rgs_max - (T_tx_start_samp + 1)
-    rgs_min_sec = (il0_rgs_min - T_tx_start_samp) / sample_rate
-    rgs_min_km = rgs_min_sec * constants.c * 1e-3
-    rgs_max_sec = (il0_rgs_max - T_tx_start_samp) / sample_rate
-    rgs_max_km = rgs_max_sec * constants.c * 1e-3
-
-    tx_end_rg = T_tx_end_samp - (T_tx_start_samp + 1)
-    tx_end_rg_km = (tx_end_rg + 1) / sample_rate * constants.c * 1e-3
+    exp = data_loader.exp_def
+    cfg = GMFCfgParams(
+        tx_delay=args.tx_delay,
+        range_gate_sub_resolution=args.range_gate_sub_resolution,
+        frequency_decimation=args.frequency_decimation,
+    )
+    tx_first, tx_stop = get_tx_window(exp, cfg)
+    pulse_samples = tx_stop - tx_first
+    first_gate = max(0, int(exp.t_rx_start_usec / exp.t_samp_usec) - tx_first)
+    last_gate = int(exp.t_rx_end_usec / exp.t_samp_usec) - tx_stop
+    meters_per_gate = constants.c / exp.sample_rate
 
     print(f"File: '{args.path}':")
-    print(f" - Minimum range gate IL0 sample (range-gate {rgs_min}): {il0_rgs_min} ({rgs_min_km} km)")
-    print(f" - Maximum range gate IL0 sample (range-gate {rgs_max}): {il0_rgs_max} ({rgs_max_km} km)")
-    print(f" - Range-gate at TX pulse end {tx_end_rg} ({tx_end_rg_km} km)")
+    print(f" - Padded TX window: IL0 samples [{tx_first}, {tx_stop})")
+    print(f" - First range gate: {first_gate}, RX window starts at IL0 sample {tx_first + first_gate}")
+    print(f" - Last range gate: {last_gate}, RX window starts at IL0 sample {tx_first + last_gate}")
 
-    if args.clutter_range is not None:
-        args.clutter_range = unit_to_SI(float(args.clutter_range), args.unit.lower())
-        il0_clutter = sample_rate * args.clutter_range / constants.c + T_tx_start_samp
-        T_tx_samps = T_tx_end_samp - T_tx_start_samp
-        il0_no_clutter = il0_clutter + T_tx_samps
-        no_clutter_sec = (il0_no_clutter - T_tx_start_samp) / sample_rate
-        no_clutter_unit = SI_to_unit(no_clutter_sec * constants.c, args.unit.lower())
-        rg_no_clutter = il0_no_clutter - (T_tx_start_samp + 1)
+    for label, value in (("start", args.start_range), ("end", args.end_range), ("clutter", args.clutter_range)):
+        if value is None:
+            continue
+        gate = round(unit_to_SI(float(value), args.unit.lower()) / meters_per_gate)
+        if label == "clutter":
+            gate += pulse_samples
+        distance = SI_to_unit(gate * meters_per_gate, args.unit.lower())
         print(
-            f" - Requested clutter range-gate ({no_clutter_unit} {args.unit}): "
-            f"IL0 sample {il0_no_clutter} (range-gate {rg_no_clutter})"
+            f" - Requested {label} two-way range ({distance} {args.unit}): "
+            f"IL0 sample {tx_first + gate} (range gate {gate})"
         )
-
-    if args.start_range is not None:
-        args.start_range = unit_to_SI(float(args.start_range), args.unit.lower())
-        il0_rg0 = sample_rate * args.start_range / constants.c + T_tx_start_samp
-        il0_rg0 = np.round(il0_rg0).astype(np.int64)
-        rg0_sec = (il0_rg0 - T_tx_start_samp) / sample_rate
-        rg0_unit = SI_to_unit(rg0_sec * constants.c, args.unit.lower())
-
-        rg0 = il0_rg0 - (T_tx_start_samp + 1)
-        print(
-            f" - Requested start two-way range ({rg0_unit} {args.unit}): IL0 sample {il0_rg0} (range-gate {rg0})"
-        )
-        assert il0_rg0 <= T_rx_end_samp, "start range gate cannot be after than RX end"
-        assert il0_rg0 > T_rx_start_samp, "start range gate cannot be before than RX start"
-
-    if args.end_range is not None:
-        args.end_range = unit_to_SI(float(args.end_range), args.unit.lower())
-        il0_rg1 = sample_rate * args.end_range / constants.c + T_tx_start_samp
-        il0_rg1 = np.round(il0_rg1).astype(np.int64)
-        rg1_sec = (il0_rg1 - T_tx_start_samp) / sample_rate
-        rg1_unit = SI_to_unit(rg1_sec * constants.c, args.unit.lower())
-
-        rg1 = il0_rg1 - (T_tx_start_samp + 1)
-        print(
-            f" - Requested end two-way range ({rg1_unit} {args.unit}): IL0 sample {il0_rg1} (range-gate {rg1})"
-        )
-        assert il0_rg1 <= T_rx_end_samp, "end range gate cannot be after than RX end"
-        assert il0_rg1 > T_rx_start_samp, "end range gate cannot be before than RX start"
+        if not first_gate <= gate <= last_gate:
+            raise ValueError(f"{label} range does not fit in the receive interval")
 
 
 def cuda_parser_build(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
