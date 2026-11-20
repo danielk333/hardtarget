@@ -12,25 +12,21 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-double complex dtft_fractor_sum(double freq, const fftwf_complex* decoded_signal, float sample_rate, int signal_len) {
-    // Accumulate the DTFT sum using native single-precision float complex types
+double complex
+dtft_fractor_sum(double freq, const fftwf_complex* decoded_signal, const double* full_times, int signal_len) {
     double complex sum = 0.0 + 0.0 * I;
-
-    double delta_theta = -2.0 * M_PI * freq / (double)sample_rate;
-    double complex rotation_step = cos(delta_theta) + sin(delta_theta) * I;
-
-    // Start for  e^(i*0) which is 1.0
-    double complex dtft_fractor = 1.0 + 0.0 * I;
+    const double minus_two_pi_f = -2.0 * M_PI * freq;
 
     for (int n = 0; n < signal_len; n++) {
-        sum += dtft_fractor * (decoded_signal[n]);
-        dtft_fractor *= rotation_step;
+        double theta = minus_two_pi_f * full_times[n];
+        double complex dtft_fractor = cos(theta) + sin(theta) * I;
+        sum += dtft_fractor * (double complex)(decoded_signal[n]);
     }
     return sum;
 }
 
-double dtft_optimize_fun(double freq, const fftwf_complex* decoded_signal, float sample_rate, int signal_len) {
-    double complex fractor_sum = dtft_fractor_sum(freq, decoded_signal, sample_rate, signal_len);
+double dtft_optimize_fun(double freq, const fftwf_complex* decoded_signal, const double* full_times, int signal_len) {
+    double complex fractor_sum = dtft_fractor_sum(freq, decoded_signal, full_times, signal_len);
 
     // Absolute magnitude
     double real = creal(fractor_sum);
@@ -43,19 +39,19 @@ double dtft_optimize_fun(double freq, const fftwf_complex* decoded_signal, float
 
 typedef struct {
     const fftwf_complex* decoded_signal;
-    float sample_rate;
+    const double* full_times;
     int signal_len;
 } dtft_params;
 
 static double dtft_optimize_wrapper(double freq, void* params) {
     dtft_params* ctx = (dtft_params*)params;
 
-    return dtft_optimize_fun(freq, ctx->decoded_signal, ctx->sample_rate, ctx->signal_len);
+    return dtft_optimize_fun(freq, ctx->decoded_signal, ctx->full_times, ctx->signal_len);
 }
 double dtft_solve(
     const fftwf_complex* decoded_signal,
+    const double* full_times,
     int signal_len,
-    float sample_rate,
     double freq_start,
     double freq_end,
     double* fmin_pwr,
@@ -64,15 +60,15 @@ double dtft_solve(
     double freq_est = 0.0;
     double value = 0.0;
 
-    dtft_params params = {.decoded_signal = decoded_signal, .sample_rate = sample_rate, .signal_len = signal_len};
+    dtft_params params = {.decoded_signal = decoded_signal, .full_times = full_times, .signal_len = signal_len};
 
-    value = minimize_scalar(freq_start, freq_end, &dtft_optimize_wrapper, &params, &freq_est);
+    value = minimize_scalar_bounded(freq_start, freq_end, &dtft_optimize_wrapper, &params, &freq_est);
 
     // Power
     *fmin_pwr = -value;
 
     // Phase estimation
-    double complex fractor_sum = dtft_fractor_sum(freq_est, decoded_signal, sample_rate, signal_len);
+    double complex fractor_sum = dtft_fractor_sum(freq_est, decoded_signal, full_times, signal_len);
 
     *phi = atan2(cimag(fractor_sum), creal(fractor_sum));
 

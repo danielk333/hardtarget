@@ -2,19 +2,21 @@
 
 import numpy as np
 import numpy.typing as npt
+from numpy.lib.stride_tricks import sliding_window_view
 
 
 def default_mf_vars_items(
     vector_size: tuple,
-) -> tuple[npt.NDArray, npt.NDArray, npt.NDArray, npt.NDArray, npt.NDArray]:
+) -> tuple[npt.NDArray, npt.NDArray, npt.NDArray, npt.NDArray, npt.NDArray, npt.NDArray]:
 
-    vals = np.zeros(vector_size, dtype=np.float64)
-    dc = np.zeros(vector_size, dtype=np.float64)
-    v = np.zeros(vector_size, dtype=np.float64)
-    a = np.zeros(vector_size, dtype=np.float64)
-    phi = np.zeros(vector_size, dtype=np.float64)
+    mf_responses = np.zeros(vector_size, dtype=np.float64)
+    noise_power = np.zeros(vector_size, dtype=np.float64)
+    doppler_frequencies = np.zeros(vector_size, dtype=np.float64)
+    range_accelerations = np.zeros(vector_size, dtype=np.float64)
+    phases = np.zeros(vector_size, dtype=np.float64)
+    correlation = np.zeros(vector_size, dtype=np.float64)
 
-    return vals, dc, v, a, phi
+    return mf_responses, noise_power, doppler_frequencies, range_accelerations, phases, correlation
 
 
 def filter_low_tx_signal(
@@ -73,3 +75,37 @@ def estimate_noise_floor(
     noise_mask[max(0, left - guard_cells) : min(len(spectrum), right + guard_cells + 1)] = False
 
     return float(np.nanmedian(spectrum[noise_mask]))
+
+
+def estimate_range_dependant_noise(
+    rx: npt.NDArray[np.complexfloating],
+    tx_len: int,
+    window_size: int,
+    object_start: int | None = None,
+) -> npt.NDArray[np.float64]:
+    """
+    Estimate range dependant noise power.
+
+    Args:
+        rx: Received data, if over multiple ipps or channels separate in to a 2D array (rx_samps,N).
+        tx_len: Length of the transmitted data (over one ipp)
+        window_size: Size of sliding window, if set larger than rx it will default to rx len
+        object_start (optional): If an object is present, mark its start.
+    Returns:
+        Range dependant noise power.
+    """
+    window_size = window_size if window_size < rx.shape[0] else rx.shape[0]
+
+    windows = list(sliding_window_view(np.arange(rx.shape[0]), window_shape=window_size))
+
+    if object_start is not None:
+        windows = [w[(w < object_start) | (w > object_start + tx_len)] for w in windows]
+
+    noise_power = np.full(rx.shape[0] - tx_len, np.nan)
+    for wi, window in enumerate(windows[: rx.shape[0] - window_size + 1]):
+        real_samps = rx[window].real.flatten()
+        imag_samps = rx[window].imag.flatten()
+        noise_power[wi] = np.var(np.concatenate((real_samps, imag_samps)))
+    noise_power[rx.shape[0] - window_size :] = noise_power[rx.shape[0] - window_size]
+
+    return noise_power

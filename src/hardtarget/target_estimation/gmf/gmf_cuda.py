@@ -52,8 +52,8 @@ def fast_gmf_cuda(
     """
 
     size = (len(pro_params.ranges),)
-    noise_estimate, mf_responses, doppler_frequencies, range_accelerations, phases = default_mf_vars_items(
-        size
+    mf_responses, noise_power, doppler_frequencies, range_accelerations, phases, correlation = (
+        default_mf_vars_items(size)
     )
 
     error_code = gmfcudalib.gmf(
@@ -67,7 +67,7 @@ def fast_gmf_cuda(
         pro_params.rel_rgs.size,  # 8
         cfg_params.frequency_decimation,  # 9
         mf_responses,  # 10
-        noise_estimate,  # 11
+        noise_power,  # 11
         doppler_frequencies,  # 12
         range_accelerations,  # 13
         pro_params.il1_rx_window_indices,  # 14
@@ -82,9 +82,10 @@ def fast_gmf_cuda(
 
     return MFVariables(
         mf_responses=mf_responses,
-        noise_estimate=noise_estimate,
         doppler_frequencies=doppler_frequencies,
         range_accelerations=range_accelerations,
         phases=phases,
+        correlation=correlation,
+        noise_power=noise_power,
         tx_pwr=tx_pwr,
     )

@@ -33,19 +33,21 @@ int fgmf(
     int n_rg,                     // 10
     int frequency_decimation,     // 11
     int decimation,               // 12
-    double* mf_response,          // 13
-    double* noise_estimate,          // 14
+    float wavelength,             // 13
+    double* mf_response,          // 14
     double* doppler_frequencies,  // 15
     double* range_accelerations,  // 16
     double* phases,               // 17
-    int* rx_window,               // 18
-    int* dec_rx_inds,             // 19
-    int dec_signal_len,           // 20
-    double* fft_frequencies,      // 21
-    int fft_frequencies_len,      // 22
-    float sample_rate,            // 23
-    int refine_acceleration,      // 24
-    int refine_doppler            // 25
+    double* correlation,          // 18
+    int* il0_rx_window,           // 19
+    int* il1_rx_window,           // 20
+    int* dec_rx_inds,             // 21
+    int dec_signal_len,           // 22
+    double* fft_frequencies,      // 23
+    int fft_frequencies_len,      // 24
+    float sample_rate,            // 25
+    int refine_acceleration,      // 26
+    int refine_doppler            // 27
 );
 
 
@@ -61,20 +63,22 @@ int fdpt(
     int n_rg,                     // 9
     int frequency_decimation,     // 10
     int decimation,               // 11
-    double* mf_response,          // 12
-    double* noise_estimate,       // 13
+    float wavelength,             // 12
+    double* mf_response,          // 13
     double* doppler_frequencies,  // 14
     double* range_accelerations,  // 15
     double* phases,               // 16
-    int* rx_window,               // 17
-    int* dec_rx_inds,             // 18
-    int dec_signal_len,           // 19
-    int dec_tau_samp,             // 20
-    double* fft_frequencies,      // 21
-    int fft_frequencies_len,      // 22
-    float sample_rate,            // 23
-    int refine_acceleration,      // 24
-    int refine_doppler            // 25
+    double* correlation,          // 17
+    int* il0_rx_window,           // 18
+    int* il1_rx_window,           // 19
+    int* dec_rx_inds,             // 20
+    int dec_signal_len,           // 21
+    int dec_tau_samp,             // 22
+    double* fft_frequencies,      // 23
+    int fft_frequencies_len,      // 24
+    float sample_rate,            // 25
+    int refine_acceleration,      // 26
+    int refine_doppler            // 27
 );
 
 int xcorr_echo_search(

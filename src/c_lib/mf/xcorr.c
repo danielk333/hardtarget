@@ -8,8 +8,8 @@
 #include <string.h>
 #include <time.h>
 
+#include "../utils/complex_utils.h"
 #include "mf.h"
-#include "utils/complex_utils.h"
 
 // takes a start and an end and creates an array with
 // steps size between them and stores it in outarray

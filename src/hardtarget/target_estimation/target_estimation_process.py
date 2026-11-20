@@ -8,7 +8,6 @@ from typing import Generic, TypeVar
 
 import numpy as np
 from scipy import fft
-from scipy.signal import savgol_filter  # type: ignore[attr-defined]
 
 from hardtarget.constants import AnalysisMethod, ConfigSubSection
 from hardtarget.process import Process
@@ -202,10 +201,11 @@ class TargetEstimationProcess(
 
         return MFVariables(
             mf_responses=np.stack([x.mf_responses for x in vars_list], axis=0),
-            noise_estimate=np.stack([x.noise_estimate for x in vars_list], axis=0),
             doppler_frequencies=np.stack([x.doppler_frequencies for x in vars_list], axis=0),
             range_accelerations=np.stack([x.range_accelerations for x in vars_list], axis=0),
             phases=np.stack([x.phases for x in vars_list], axis=0),
+            correlation=np.stack([x.correlation for x in vars_list], axis=0),
+            noise_power=np.stack([x.noise_power for x in vars_list], axis=0),
             tx_pwr=np.stack([x.tx_pwr for x in vars_list], axis=0),
         )
 
@@ -231,14 +231,9 @@ class TargetEstimationProcess(
         """
         num_cohints = all_vars.mf_responses.shape[0]
         coh_ints = np.arange(num_cohints)
-
-        # Calculate noise floor
-        noise_floor = np.nanmedian(all_vars.noise_estimate, axis=0)
-        win_len = max(5, int(len(noise_floor) * 0.1))
-        noise_floor = savgol_filter(noise_floor, win_len, 1, mode="nearest")
-
+        noise_power_grid = np.repeat(all_vars.noise_power, cfg_params.range_gate_sub_resolution, axis=1)
         # Calculating signal to noise ratio
-        snr_grid = noise.snr(all_vars.mf_responses, noise_floor)
+        snr_grid = noise.snr(all_vars.mf_responses, noise_power_grid)
 
         # finding peaks
         r_inds = np.argmax(snr_grid, axis=1)
@@ -249,6 +244,7 @@ class TargetEstimationProcess(
         range_accelerations = all_vars.range_accelerations[coh_ints, r_inds]
         phases = all_vars.phases[coh_ints, r_inds]
         mf_response = all_vars.mf_responses[coh_ints, r_inds]
+        correlation = all_vars.correlation[coh_ints, r_inds]
 
         _t_conv = (cfg_params.n_ipp * exp_def.t_ipp_usec) * 1e-6
         t = np.arange(num_cohints) * _t_conv + file_idx_sample * exp_def.t_samp_usec * 1e-6
@@ -262,11 +258,12 @@ class TargetEstimationProcess(
         return MFOutArgs(
             n_cohints=num_cohints,
             mf_response_grid=all_vars.mf_responses,
-            noise_estimate_grid=all_vars.noise_estimate,
+            noise_power_grid=noise_power_grid,
             snr_grid=snr_grid,
             range_rate_grid=range_rate_grid,
             range_acceleration_grid=all_vars.range_accelerations,
             phase_grid=all_vars.phases,
+            correlation_grid=all_vars.correlation,
             tx_pwr=all_vars.tx_pwr,
             pointing=pointing_vec,
             snr=snr,
@@ -275,6 +272,7 @@ class TargetEstimationProcess(
             range_accelerations=range_accelerations,
             phases=phases,
             mf_response=mf_response,
+            correlation=correlation,
             epoch_us=int(self.data.epoch_bounds[0]),
             t=t,
         )
@@ -303,11 +301,6 @@ class TargetEstimationProcess(
                 dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
                 long_name="Generalized Matched Filter output values",
             ),
-            f"{output.noise_estimate_grid=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.noise_estimate_grid,
-                dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
-                long_name="Range dependant noise floor ",
-            ),
             f"{output.snr_grid=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.snr_grid,
                 dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
@@ -335,6 +328,16 @@ class TargetEstimationProcess(
                 dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
                 long_name="Phase",
                 units="rad",
+            ),
+            f"{output.correlation_grid=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.correlation_grid,
+                dims=[(str_dims_num_cohints_per_file, str_t), (str_dims_num_cohints_per_file, "r")],
+                long_name="Correlation",
+            ),
+            f"{output.noise_power_grid=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.noise_power_grid,
+                dims=[(str_dims_num_cohints_per_file, "len rx")],
+                long_name="Range dependant noise floor ",
             ),
             f"{output.tx_pwr=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.tx_pwr,
@@ -374,6 +377,11 @@ class TargetEstimationProcess(
                 dims=[(str_dims_num_cohints_per_file, "1")],
                 long_name="Phase at peak GMF",
                 units="rad",
+            ),
+            f"{output.correlation=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.correlation,
+                dims=[(str_dims_num_cohints_per_file, "1")],
+                long_name="Correlation at peak GMF",
             ),
             f"{output.pointing=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.pointing,

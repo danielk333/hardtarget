@@ -1,10 +1,70 @@
 #include "fftw_utils.h"
 
 #include <fftw3.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 // complex arrays are indexed as tx[2*index] = real part, tx[2*index+1] = imaginary part
+
+void compute_decoded_signal(
+    fftwf_complex* decoded_signal,
+    const float* tx,
+    int tx_len,
+    const float* rx,
+    int sub_res,
+    int sub_res_len,
+    int rg,
+    const int* rx_window
+) {
+    /*
+        Computes the decoded signal
+    */
+
+    for (int ti = 0; ti < tx_len; ti++) {
+        int tx_real_i = 2 * (ti * sub_res_len + sub_res);
+        int tx_imag_i = tx_real_i + 1;
+
+        int rx_i = 2 * (rx_window[ti] + rg);
+
+        float tx_re = tx[tx_real_i];
+        float tx_im = tx[tx_imag_i];
+        float rx_re = rx[rx_i];
+        float rx_im = rx[rx_i + 1];
+
+        // rx * conj(tx)
+        decoded_signal[ti][0] = tx_re * rx_re + tx_im * rx_im;
+        decoded_signal[ti][1] = tx_re * rx_im - tx_im * rx_re;
+    }
+}
+
+void decimate_echo_signal(
+    fftwf_complex* echo,
+    int echo_len,
+    const fftwf_complex* decoded_signal,
+    int tx_len,
+    int decimation
+) {
+    double echo_re[echo_len];
+    double echo_im[echo_len];
+
+    memset(echo_re, 0, (size_t)echo_len * sizeof(double));
+    memset(echo_im, 0, (size_t)echo_len * sizeof(double));
+
+    for (int ti = 0; ti < tx_len; ti++) {
+        int tidx = ti / decimation;
+        echo_re[tidx] += (double)decoded_signal[ti][0];
+        echo_im[tidx] += (double)decoded_signal[ti][1];
+    }
+
+    for (int i = 0; i < echo_len; i++) {
+        echo[i][0] = (float)echo_re[i];
+        echo[i][1] = (float)echo_im[i];
+    }
+}
 
 void compute_echo_signal(
     fftwf_complex* echo,
@@ -19,6 +79,10 @@ void compute_echo_signal(
     int rg,
     int* rx_window
 ) {
+    /*
+        Computes the decoded signal and then sums right away
+    */
+
     // Temporary double-precision accumulators.
     double echo_re[echo_len];
     double echo_im[echo_len];
@@ -256,4 +320,80 @@ estimate_noise_floor(fftwf_complex* ft, int n, int peak_index, float peak_thresh
     }
 
     return noise;
+}
+
+void compensate_doppler_drift(
+    fftwf_complex* out,
+    const fftwf_complex* in,
+    const double* t,
+    float acceleration,
+    float wavelength,
+    int length
+) {
+    double phase_factor = -M_PI * acceleration / (double)wavelength;
+
+    for (int i = 0; i < length; i++) {
+        double phase = phase_factor * (t[i] * t[i]);
+
+        // Euler: e^(i * phase) = cos(phase) + i * sin(phase)
+        float c = (float)cos(phase);
+        float s = (float)sin(phase);
+
+        float re = in[i][0];
+        float im = in[i][1];
+
+        out[i][0] = re * c - im * s;
+        out[i][1] = re * s + im * c;
+    }
+}
+
+double compute_signal_energy(float* signal, int length, int stride, int offset, const int* indices) {
+    double sum = 0.0;
+
+    for (int i = 0; i < length; i++) {
+        int elem_idx = (indices != NULL) ? (indices[i] + offset) : (i * stride + offset);
+        int real_i = 2 * elem_idx;
+        int imag_i = real_i + 1;
+
+        double re = (double)signal[real_i];
+        double im = (double)signal[imag_i];
+
+        sum += re * re + im * im;
+    }
+
+    return sum;
+}
+
+float compute_correlation(
+    const fftwf_complex* signal,
+    const double* t,
+    int length,
+    double doppler_freq,
+    double energy_product
+) {
+    if (energy_product <= 0.0) {
+        return 0.0f;
+    }
+
+    const float* sig = (const float*)signal;
+
+    double phase_factor = -2.0 * M_PI * doppler_freq;
+    double sum_re = 0.0;
+    double sum_im = 0.0;
+
+    for (int i = 0; i < length; i++) {
+        double phase = phase_factor * t[i];
+
+        double c = cos(phase);
+        double s = sin(phase);
+
+        double re = (double)sig[2 * i];
+        double im = (double)sig[2 * i + 1];
+
+        sum_re += re * c - im * s;
+        sum_im += re * s + im * c;
+    }
+
+    double magnitude = hypot(sum_re, sum_im);
+    return (float)(magnitude / sqrt(energy_product));
 }

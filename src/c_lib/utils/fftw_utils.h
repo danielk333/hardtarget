@@ -1,4 +1,22 @@
 #include <fftw3.h>
+void compute_decoded_signal(
+    fftwf_complex* decoded_signal,
+    const float* tx,
+    int tx_len,
+    const float* rx,
+    int sub_res,
+    int sub_res_len,
+    int rg,
+    const int* rx_window
+);
+
+void decimate_echo_signal(
+    fftwf_complex* echo,
+    int echo_len,
+    const fftwf_complex* decoded_signal,
+    int tx_len,
+    int decimation
+);
 
 void compute_echo_signal(
     fftwf_complex* echo,
@@ -39,3 +57,19 @@ void fft_shift_1d(fftwf_complex* data, int len);
 double calc_median_wirth(fftwf_complex* ft, int n, float* scratch);
 double
 estimate_noise_floor(fftwf_complex* ft, int n, int peak_index, float peak_threshold, int guard_cells, float* scratch);
+void compensate_doppler_drift(
+    fftwf_complex* out,
+    const fftwf_complex* in,
+    const double* t,
+    float acceleration,
+    float wavelength,
+    int length
+);
+double compute_signal_energy(float* signal, int length, int stride, int offset, const int* indices);
+float compute_correlation(
+    const fftwf_complex* signal,
+    const double* t,
+    int length,
+    double doppler_freq,
+    double norm_product
+);

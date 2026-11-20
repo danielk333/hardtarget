@@ -135,7 +135,7 @@ class GMFProcess(TargetEstimationProcess[GMFCfgParams, GMFProParams]):
         # (N, sub-resolution)
         tx_pwr = np.sum(np.abs(tx) ** 2.0, axis=0)
         tx_amp = np.sqrt(tx_pwr)
-        tx = tx / tx_amp[None, :]
+        tx = tx / tx_amp[None, :]  # TODO: Should be divided by tx_pwr but results gets worse then.
 
         if np.any(tx_amp > self.cfg_params.tx_amp_limit):
             kwargs = {}
@@ -150,9 +150,10 @@ class GMFProcess(TargetEstimationProcess[GMFCfgParams, GMFProParams]):
         else:
             return MFVariables(
                 mf_responses=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
-                noise_estimate=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
                 doppler_frequencies=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
                 range_accelerations=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
                 phases=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
+                correlation=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
+                noise_power=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
                 tx_pwr=np.array(tx_pwr),
             )

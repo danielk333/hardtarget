@@ -36,6 +36,8 @@ class TargetEstimationCfgParams(CfgParams):
     clutter_length: int = 0
     min_acceleration: float = -200.0
     max_acceleration: float = 200.0
+    noise_corr_limit: float = 0.7
+    noise_window_scale: float = 2.0
 
 
 @dataclass(frozen=True)
@@ -90,10 +92,11 @@ class MFVariables(NamedTuple):
     """Container for compacting the variables set by the GMF Grid function."""
 
     mf_responses: npt.NDArray[np.float64]
-    noise_estimate: npt.NDArray[np.float64]
     doppler_frequencies: npt.NDArray[np.float64]
     range_accelerations: npt.NDArray[np.float64]
     phases: npt.NDArray[np.float64]
+    correlation: npt.NDArray[np.float64]
+    noise_power: npt.NDArray[np.float64]
     tx_pwr: npt.NDArray[np.floating]
 
 
@@ -104,11 +107,12 @@ class MFOutArgs(OutputBase):
     n_cohints: int
     # Search grid
     mf_response_grid: npt.NDArray[np.float64]
-    noise_estimate_grid: npt.NDArray[np.float64]
+    noise_power_grid: npt.NDArray[np.float64]
     snr_grid: npt.NDArray[np.float64]
     range_rate_grid: npt.NDArray[np.float64]
     range_acceleration_grid: npt.NDArray[np.float64]
     phase_grid: npt.NDArray[np.float64]
+    correlation_grid: npt.NDArray[np.float64]
     # Other
     tx_pwr: npt.NDArray[np.floating]
     pointing: npt.NDArray[np.float64]
@@ -119,3 +123,4 @@ class MFOutArgs(OutputBase):
     range_accelerations: npt.NDArray[np.float64]
     phases: npt.NDArray[np.float64]
     mf_response: npt.NDArray[np.float64]
+    correlation: npt.NDArray[np.float64]

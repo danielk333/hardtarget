@@ -38,7 +38,6 @@ from hardtarget.utils.light_time import solve_light_time
 from tests.precision_orbit.utils import cdse
 from tests.precision_orbit.utils.dt_standard import str_to_dt
 
-
 gmf_cfg = GMFCfgParams(
     n_ipp=1,
     ipp_offset=0,
@@ -454,7 +453,7 @@ def test_verify_analysis_orbit_data(
         ax[2, 0].legend()
 
         # Noise
-        nf_vec = np.nanmedian(out.noise_estimate_grid, axis=0)
+        nf_vec = np.nanmedian(out.noise_power_grid, axis=0)
         nf_vec = nf_vec.reshape((1, nf_vec.size))
         nf_range = np.nanmedian(nf_vec, axis=0)
         ax[2, 1].plot(pro.ranges / 2, nf_range)
@@ -472,7 +471,7 @@ def test_verify_analysis_orbit_data(
         estimated_noise_power = out.mf_response / (out.snr + 1)
         estimated_signal_power = out.mf_response - estimated_noise_power
         selected_range_indices = np.argmax(out.snr_grid, axis=1)
-        raw_noise_power = out.noise_estimate_grid[np.arange(out.t.size), selected_range_indices]
+        raw_noise_power = out.noise_power_grid[np.arange(out.t.size), selected_range_indices]
         detected_indices = np.flatnonzero(inds)
         reference_index = detected_indices[np.argmax(modeled_snr_shape[inds])]
 
@@ -669,6 +668,10 @@ def test_verify_analysis_orbit_data(
 
         fig.tight_layout()
 
+        fig, ax = plt.subplots()
+        ax.plot(t_analysed[inds], out.correlation[inds])
+        ax.set_title("Correlation")
+
         # PLot xcorr
         if include_xcorr:
             fig, ax = plt.subplots(2, 2)
@@ -697,8 +700,7 @@ def local_variances(
     polynomial_degree: int,
     window_size: int = 21,
 ) -> npt.NDArray[np.float64]:
-    """Estimate local variance after removing a polynomial trend in actual time
-    """
+    """Estimate local variance after removing a polynomial trend in actual time"""
     window_size = min(window_size, values.size)
     degrees_of_freedom = window_size - polynomial_degree - 1
     variances = np.empty_like(values)
@@ -721,24 +723,6 @@ def generate_measurements(ecefs, rx_enu, tx_enu):
     v_tx = -np.sum(tx_enu[:3, :] * tx_enu[3:, :], axis=0) / tx_range
     v_rx = -np.sum(rx_enu[:3, :] * rx_enu[3:, :], axis=0) / rx_range
     v_sim = v_tx + v_rx
-
-    return r_sim, v_sim
-
-
-def generate_measurements_alt(ecefs, rx_ecef, tx_ecef):
-    index_tuple = (slice(None),) + tuple(None for x in range(len(ecefs.shape) - 1))
-
-    r_tx = tx_ecef[index_tuple] - ecefs[:3, :, ...]
-    r_rx = rx_ecef[index_tuple] - ecefs[:3, :, ...]
-
-    tx_range = np.linalg.norm(r_tx, axis=0)
-    rx_range = np.linalg.norm(r_rx, axis=0)
-    r_sim = tx_range + rx_range
-    v_tx = -np.sum(r_tx[:3, :] * ecefs[3:, :], axis=0) / tx_range
-    v_rx = -np.sum(r_rx[:3, :] * ecefs[3:, :], axis=0) / rx_range
-    v_sim = v_tx + v_rx
-
-    return r_sim, v_sim
 
     return r_sim, v_sim
 

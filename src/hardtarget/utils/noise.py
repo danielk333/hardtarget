@@ -1,4 +1,3 @@
-
 import numpy as np
 import numpy.typing as npt
 
@@ -13,7 +12,7 @@ def snr(
     (assumes MF has dimensions (N,range) unless range_gates is given)
     """
     if range_gates is None:
-        snr = (gmf_values - noise_floor[None, :]) / noise_floor[None, :]
+        snr = (gmf_values - noise_floor) / noise_floor
     else:
         inds = np.logical_and(range_gates >= 0, range_gates < len(noise_floor))
         snr = np.full_like(gmf_values, np.nan)

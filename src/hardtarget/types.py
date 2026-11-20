@@ -54,6 +54,7 @@ class CfgParams:
                               Smaller means that lower latency can be achieved.
         tx_amp_limit: The tx amplitude limit, if lower than this the analysis will ignore the cohints.
         pre_filter_decimation: Run a boxcar filter over the received data and then decimate.
+        raw_signal_is_conjugated: At times the raw signal stored is conjugated.
         node_gpus: Amount of gpus
         cache: Enable cache
     """
@@ -69,6 +70,7 @@ class CfgParams:
     num_cohints_per_file: int = 100
     tx_amp_limit: float = 1.0
     pre_filter_decimation: bool = False
+    tx_is_conjugated: bool = False
     node_gpus: int = 1
     cache: bool = True
 

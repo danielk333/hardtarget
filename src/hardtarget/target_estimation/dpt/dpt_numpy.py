@@ -8,7 +8,10 @@ from scipy import fft
 from hardtarget.target_estimation.dpt.types import DPTCfgParams, DPTProParams
 from hardtarget.target_estimation.dtft_solvers import dtft_solve, dtft_solve_with_acceleration
 from hardtarget.target_estimation.types import MFVariables
-from hardtarget.target_estimation.utils import default_mf_vars_items, estimate_noise_floor
+from hardtarget.target_estimation.utils import (
+    default_mf_vars_items,
+    estimate_range_dependant_noise,
+)
 
 
 def fast_dpt_np(
@@ -34,18 +37,20 @@ def fast_dpt_np(
     """
 
     size = (len(pro_params.ranges),)
-    noise_estimate, mf_responses, doppler_frequencies, range_accelerations, phases = default_mf_vars_items(
-        size
+    mf_responses, noise_power, doppler_frequencies, range_accelerations, phases, correlation = (
+        default_mf_vars_items(size)
     )
 
     for ri, rg in enumerate(pro_params.rel_rgs):
+        full_indices = pro_params.il0_rx_window_indices + rg
+        full_sample_rate = exp_def.sample_rate / pro_params.decimation
+        full_times = full_indices / full_sample_rate
         for sub_res in range(cfg_params.range_gate_sub_resolution):
             drg = int(rg // cfg_params.frequency_decimation)
             zr = rx[pro_params.il1_rx_window_indices + rg]
             # Matched filter output, stacked IPPs, bandwidth-reduced (boxcar filter), decimate
-            echo = np.sum(
-                (zr * np.conj(tx[:, sub_res])).reshape(-1, cfg_params.frequency_decimation), axis=-1
-            )
+            decoded_signal = zr * np.conj(tx[:, sub_res])
+            echo = np.sum(decoded_signal.reshape(-1, cfg_params.frequency_decimation), axis=-1)
             dec_signal = np.zeros((pro_params.decimated_read_length,), dtype=np.complex64)
             dec_signal[pro_params.il0_dec_rx_window_indices + drg] = echo
             index = sub_res + ri * cfg_params.range_gate_sub_resolution
@@ -64,7 +69,6 @@ def fast_dpt_np(
             ft2 = np.abs(ft) ** 2
             spec_peak = np.argmax(ft2)
 
-            noise_estimate[index] = estimate_noise_floor(spectrum=ft2, peak_index=int(spec_peak))
             mf_responses[index] = ft2[spec_peak]
             doppler_frequencies[index] = pro_params.fft_frequencies[spec_peak]
             range_accelerations[index] = pro_params.accelerations[dspec_peak]
@@ -77,6 +81,11 @@ def fast_dpt_np(
             v_index_m = spec_peak
             if spec_peak > 0:
                 v_index_m = spec_peak - 1
+
+            full_decoded_signal = decoded_signal * np.exp(
+                -1j * np.pi * range_accelerations[index] * full_times**2 / exp_def.wavelength
+            )
+
             if cfg_params.refine_acceleration:
                 pwr, f_est, a_est, phi_est = dtft_solve_with_acceleration(
                     decoded_signal=pro_params.acceleration_phasors[dspec_peak] * echo,
@@ -100,23 +109,44 @@ def fast_dpt_np(
                 phases[index] = phi_est
             elif cfg_params.refine_doppler:
                 pwr, f_est, phi_est = dtft_solve(
-                    decoded_signal=pro_params.acceleration_phasors[dspec_peak] * echo,
-                    sample_rate=exp_def.sample_rate
-                    / (cfg_params.frequency_decimation * pro_params.decimation),
+                    decoded_signal=full_decoded_signal,
+                    sample_rate=full_sample_rate,
                     freq_bracket=(
                         pro_params.fft_frequencies[v_index_m],
                         pro_params.fft_frequencies[v_index_p],
                     ),
+                    sample_indices=full_indices,
                 )
                 mf_responses[index] = pwr
                 doppler_frequencies[index] = f_est
                 phases[index] = phi_est
 
+            # Correlation
+            tx_energy = np.sum(np.abs(tx[:, sub_res]) ** 2)
+            rx_energy = np.sum(np.abs(zr) ** 2)
+            corrected_signal = full_decoded_signal * np.exp(
+                -2j * np.pi * doppler_frequencies[index] * full_times
+            )
+            correlation[index] = np.abs(np.sum(corrected_signal)) / np.sqrt(tx_energy * rx_energy)
+
+    if correlation.max() >= cfg_params.noise_corr_limit:
+        object_start = int(np.argmax(correlation) // cfg_params.range_gate_sub_resolution)
+    else:
+        object_start = None
+
+    noise_power = estimate_range_dependant_noise(
+        rx=rx.reshape(-1, cfg_params.n_ipp),
+        tx_len=int(tx.shape[0] / cfg_params.n_ipp),
+        object_start=object_start,
+        window_size=int(tx.shape[0] * cfg_params.noise_window_scale),
+    )
+
     return MFVariables(
         mf_responses=mf_responses,
-        noise_estimate=noise_estimate,
         doppler_frequencies=doppler_frequencies,
         range_accelerations=range_accelerations,
         phases=phases,
+        correlation=correlation,
+        noise_power=noise_power,
         tx_pwr=tx_pwr,
     )

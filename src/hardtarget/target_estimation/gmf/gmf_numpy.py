@@ -10,7 +10,7 @@ from hardtarget.target_estimation.gmf.types import GMFCfgParams, GMFProParams
 from hardtarget.target_estimation.types import MFVariables
 from hardtarget.target_estimation.utils import (
     default_mf_vars_items,
-    estimate_noise_floor,
+    estimate_range_dependant_noise,
 )
 
 
@@ -41,8 +41,8 @@ def fast_gmf_np(
     frequency_decimation = cfg_params.frequency_decimation
 
     size = (len(pro_params.ranges),)
-    noise_estimate, mf_responses, doppler_frequencies, range_accelerations, phases = default_mf_vars_items(
-        size
+    mf_responses, noise_power, doppler_frequencies, range_accelerations, phases, correlation = (
+        default_mf_vars_items(size)
     )
 
     # Recorded sample rate after any optional prefilter decimation.
@@ -93,13 +93,18 @@ def fast_gmf_np(
                     a_index = ai
                     # phase at the best acceleration and range rate
                     phases[index] = phi_est
-                    best_spectrum = ft2
-
-            # Calculate noise:
-            if best_spectrum is not None:
-                noise_estimate[index] = estimate_noise_floor(spectrum=best_spectrum, peak_index=v_index)
 
             # Refine acceleration and phase
+            dec_signal[pro_params.il0_dec_rx_window_indices + drg] = (
+                pro_params.fgmf_acceleration_phasors[a_index] * echo
+            )
+
+            # Correct decoded signal
+            full_decoded_signal = decoded_signal * np.exp(
+                -1j * np.pi * range_accelerations[index] * full_times**2 / exp_def.wavelength
+            )
+
+            # Frequency bounds
             v_index_p = v_index
             if v_index < len(pro_params.fft_frequencies) - 1:
                 v_index_p += 1
@@ -158,13 +163,37 @@ def fast_gmf_np(
                         full_decoded_signal * np.exp(-2j * np.pi * doppler_frequencies[index] * full_times)
                     )
                 )
+
+            # Correlate
+            tx_energy = np.sum(np.abs(tx[:, sub_res]) ** 2)
+            rx_energy = np.sum(np.abs(zr) ** 2)
+            corrected_signal = full_decoded_signal * np.exp(
+                -2j * np.pi * doppler_frequencies[index] * full_times
+            )
+            correlation[index] = np.abs(np.sum(corrected_signal)) / np.sqrt(tx_energy * rx_energy)
+            # If tx divided by tx_pwr
+            # correlation[index] = mf_responses[index] / np.sqrt(tx_energy * rx_energy)
+
+    if correlation.max() >= cfg_params.noise_corr_limit:
+        object_start = int(np.argmax(correlation) // cfg_params.range_gate_sub_resolution)
+    else:
+        object_start = None
+
+    noise_power = estimate_range_dependant_noise(
+        rx=rx.reshape(-1, cfg_params.n_ipp),
+        tx_len=int(tx.shape[0] / cfg_params.n_ipp),
+        object_start=object_start,
+        window_size=int(tx.shape[0] * cfg_params.noise_window_scale),
+    )
+
     return MFVariables(
         mf_responses=mf_responses,
-        noise_estimate=noise_estimate,
         doppler_frequencies=doppler_frequencies,
         range_accelerations=range_accelerations,
-        tx_pwr=tx_pwr,
         phases=phases,
+        correlation=correlation,
+        noise_power=noise_power,
+        tx_pwr=tx_pwr,
     )
 
 
@@ -195,10 +224,11 @@ def fast_gmf_no_reduce_np(
 
     return MFVariables(
         mf_responses=np.empty((1), dtype=np.float64),
-        noise_estimate=np.empty((1), dtype=np.float64),
         doppler_frequencies=np.empty((1), dtype=np.float64),
         range_accelerations=np.empty((1), dtype=np.float64),
         phases=np.empty((1), dtype=np.float64),
+        correlation=np.empty((1), dtype=np.float64),
+        noise_power=np.empty((1), dtype=np.float64),
         tx_pwr=np.empty((1), dtype=np.float32),
     )
 

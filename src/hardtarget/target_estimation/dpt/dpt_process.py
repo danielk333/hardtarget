@@ -138,9 +138,10 @@ class DPTProcess(TargetEstimationProcess[DPTCfgParams, DPTProParams]):
         else:
             return MFVariables(
                 mf_responses=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
-                noise_estimate=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
                 doppler_frequencies=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
                 range_accelerations=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
                 phases=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
+                correlation=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
+                noise_power=np.zeros(1, dtype=np.float64),
                 tx_pwr=np.array(tx_pwr),
             )

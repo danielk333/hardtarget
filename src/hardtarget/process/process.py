@@ -187,14 +187,6 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
         self.output_dir = Path(output_dir).resolve() if output_dir is not None else None
         self.store_mode = "w"
         self.store_params = True
-        # TODO: disable automatic TX conjugation detection: this is probably the wrong thing to do
-        # as it could be interpreted as a random pi shift, and rather we should have this as a
-        # config option? we anyway care about phase differences between pulses and that would be un
-        # affected but this is mostly for if we start doing stuff with the observed tx and put that
-        # into our tx model
-        # TODO: actually - might it be that the transmitter just rotatas so we get a random phase
-        # every time!? we need to investigate the phase behaviour of the transmitter
-        self.conjugated_tx: bool | None = False
 
         self.kwargs = kwargs
         self.__post_init__()
@@ -639,8 +631,7 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
                 code_inds = (
                     np.arange(
                         (start_sample // self.exp_def.ipp_samps),
-                        (start_sample + read_length + self.exp_def.ipp_samps - 1)
-                        // self.exp_def.ipp_samps,
+                        (start_sample + read_length + self.exp_def.ipp_samps - 1) // self.exp_def.ipp_samps,
                     )
                     % self.exp_def.code.shape[0]
                 )
@@ -691,41 +682,7 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
                 filt=self.exp_def.fir_filter,
             )
 
-            # Check if tx data conjugated in data file.
-            # TODO: probably remove this branch
-            if self.conjugated_tx is None:
-                if self.exp_def.code.ndim >= 2:
-                    code_inds = np.arange(
-                        (start_sample // self.exp_def.ipp_samps),
-                        (start_sample + read_length) // self.exp_def.ipp_samps,
-                    )
-                    code_inds = code_inds % self.exp_def.code.shape[0]
-                    code = self.exp_def.code[code_inds]
-                else:
-                    code = self.exp_def.code
-
-                tx_start_samp = (
-                    self.exp_def.t_tx_start_usec / self.exp_def.t_samp_usec
-                    + self.cfg_params.tx_delay
-                    - start_sample % self.exp_def.ipp_samps
-                )
-
-                tx_sim = self.tx_signal_model(
-                    code=tuple(code) if code.ndim <= 1 else tuple(map(tuple, code)),
-                    baud_length_usec=self.exp_def.baud_length_usec,
-                    t_samp_usec=self.exp_def.t_samp_usec,
-                    ipp_samps=self.exp_def.ipp_samps,
-                    read_length=read_length,
-                    bandwidth=None,
-                    start_samp=tx_start_samp,
-                    filt=ReceiverChainModel(self.exp_def.fir_filter),
-                ).flatten()
-
-                self.conjugated_tx = self._is_tx_conjugated(
-                    ipp[self.pro_params.tx_stencil], tx_sim[self.pro_params.tx_stencil]
-                )
-
-            if self.conjugated_tx:
+            if self.cfg_params.tx_is_conjugated:
                 tx = np.conj(tx)
 
         tx = tx[self.pro_params.tx_stencil, :]
