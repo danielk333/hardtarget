@@ -397,3 +397,26 @@ float compute_correlation(
     double magnitude = hypot(sum_re, sum_im);
     return (float)(magnitude / sqrt(energy_product));
 }
+
+float compute_phase(const fftwf_complex* signal, const double* t, int length, double doppler_freq) {
+    const float* sig = (const float*)signal;
+
+    double phase_factor = -2.0 * M_PI * doppler_freq;
+    double sum_re = 0.0;
+    double sum_im = 0.0;
+
+    for (int i = 0; i < length; i++) {
+        double phase = phase_factor * t[i];
+
+        double c = cos(phase);
+        double s = sin(phase);
+
+        double re = (double)sig[2 * i];
+        double im = (double)sig[2 * i + 1];
+
+        sum_re += re * c - im * s;
+        sum_im += re * s + im * c;
+    }
+
+    return (float)atan2(sum_im, sum_re);
+}

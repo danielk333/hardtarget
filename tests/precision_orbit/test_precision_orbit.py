@@ -113,8 +113,8 @@ def test_verify_analysis_orbit_data(
 
     # Time object is noticed in eiscat data
     if SAT == "2B":
-        start_time = str_to_dt("2024-07-04T10:21:13.350")
-        end_time = str_to_dt("2024-07-04T10:21:21.000")
+        start_time = str_to_dt("2024-07-04T10:21:17.200")
+        end_time = str_to_dt("2024-07-04T10:21:19.700")
         # NOTE: For quick debugging
         # start_time = str_to_dt("2024-07-04T10:21:18.000")
         # end_time = str_to_dt("2024-07-04T10:21:19.000")

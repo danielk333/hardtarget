@@ -163,7 +163,7 @@ int fgmf(
                     &phases[ind]
                 );
             } else {
-                // Evaluate phase
+                phases[ind] = compute_phase(decoded_signal, full_times, tx_len, doppler_frequencies[ind]);
             }
 
             // Calculate correlation

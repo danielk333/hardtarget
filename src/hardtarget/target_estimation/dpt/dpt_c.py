@@ -74,13 +74,15 @@ def fast_dpt_c(
         raise RuntimeError(f"DPT C-function returned error {error_code}")
 
     if correlation.max() >= cfg_params.noise_corr_limit:
-        object_start = int(np.argmax(correlation) // cfg_params.range_gate_sub_resolution)
+        object_index = int(np.argmax(correlation) // cfg_params.range_gate_sub_resolution)
+        object_start = pro_params.rel_rgs[object_index]
     else:
         object_start = None
 
     noise_power = estimate_range_dependant_noise(
         rx=rx.reshape(-1, cfg_params.n_ipp),
         tx_len=int(tx.shape[0] / cfg_params.n_ipp),
+        tx_pulse_len=int((exp_def.t_tx_end_usec - exp_def.t_tx_start_usec) / exp_def.t_samp_usec),
         object_start=object_start,
         window_size=int(tx.shape[0] * cfg_params.noise_window_scale),
     )

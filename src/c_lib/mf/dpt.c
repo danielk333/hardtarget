@@ -137,10 +137,8 @@ int fdpt(
             if (refine_acceleration) {
                 // do stuff
             } else if (refine_doppler) {
-                array_acc_multiply(echo, echo_len, acc_phasors, phasor_i, dec_opt_signal);
-
                 doppler_frequencies[ind] = dtft_solve(
-                    dec_opt_signal,
+                    decoded_signal,
                     full_times,
                     echo_len,
                     fft_frequencies[v_ind_m],
@@ -149,7 +147,7 @@ int fdpt(
                     &phases[ind]
                 );
             } else {
-                // Evaluate phase
+                phases[ind] = compute_phase(decoded_signal, full_times, tx_len, doppler_frequencies[ind]);
             }
 
             // Calculate correlation

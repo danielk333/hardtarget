@@ -73,3 +73,4 @@ float compute_correlation(
     double doppler_freq,
     double norm_product
 );
+float compute_phase(const fftwf_complex* signal, const double* t, int length, double doppler_freq);

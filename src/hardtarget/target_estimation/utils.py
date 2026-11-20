@@ -80,6 +80,7 @@ def estimate_noise_floor(
 def estimate_range_dependant_noise(
     rx: npt.NDArray[np.complexfloating],
     tx_len: int,
+    tx_pulse_len: int,
     window_size: int,
     object_start: int | None = None,
 ) -> npt.NDArray[np.float64]:
@@ -88,24 +89,27 @@ def estimate_range_dependant_noise(
 
     Args:
         rx: Received data, if over multiple ipps or channels separate in to a 2D array (rx_samps,N).
-        tx_len: Length of the transmitted data (over one ipp)
+        tx_len: Length of the sampled transmitted data (over one ipp)
+        tx_pulse_len: Length of the transmitted pulse.
         window_size: Size of sliding window, if set larger than rx it will default to rx len
         object_start (optional): If an object is present, mark its start.
     Returns:
         Range dependant noise power.
     """
     window_size = window_size if window_size < rx.shape[0] else rx.shape[0]
-
     windows = list(sliding_window_view(np.arange(rx.shape[0]), window_shape=window_size))
 
     if object_start is not None:
-        windows = [w[(w < object_start) | (w > object_start + tx_len)] for w in windows]
+        # If tx is padded (containing more data than the code) a guard is added
+        guard = tx_len - tx_pulse_len
+        # Mask object, make sure not out of bounds
+        mask_start = max(object_start - guard, 0)
+        mask_end = min(object_start + tx_len + guard, window_size)
+        windows = [w[(w < mask_start) | (w > mask_end)] for w in windows]
 
-    noise_power = np.full(rx.shape[0] - tx_len, np.nan)
+    noise_power = np.full(rx.shape[0] - tx_len + 1, np.nan)
     for wi, window in enumerate(windows[: rx.shape[0] - window_size + 1]):
-        real_samps = rx[window].real.flatten()
-        imag_samps = rx[window].imag.flatten()
-        noise_power[wi] = np.var(np.concatenate((real_samps, imag_samps)))
+        noise_power[wi] = np.var(rx[window])
     noise_power[rx.shape[0] - window_size :] = noise_power[rx.shape[0] - window_size]
 
     return noise_power

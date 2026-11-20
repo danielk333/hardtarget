@@ -210,14 +210,14 @@ def plot_map(
     axes[0].set_title("GMF decoded power [dB]")
 
     # Noise data
-    nf_data_dB = 10 * np.log10(out_data.noise_estimate_grid.T)
+    nf_data_dB = 10 * np.log10(out_data.noise_power_grid.T)
     h01 = axes[1].pcolormesh(X, Y, nf_data_dB)
     axes[1].set_xlabel("Integration number")
     axes[1].set_ylabel("Range gates")
     axes[1].set_title("Estimated noise power [dB]")
 
-    # Noise floor
-    nf_vec = np.nanmedian(out_data.noise_estimate_grid, axis=0)
+    # Noise floor, TODO: This is not correct anymore with the new solution,?
+    nf_vec = np.nanmedian(out_data.noise_power_grid, axis=0)
     nf_vec = nf_vec.reshape((1, nf_vec.size))
     nf_range = np.nanmedian(nf_vec, axis=0)
 

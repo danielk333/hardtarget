@@ -163,7 +163,10 @@ def test_file_offset_preserves_integration_timestamps_and_bounds() -> None:
     result = process.run(comm_rank=0, comm_size=1)
     output, _, _, _ = result["data"][0]
     np.testing.assert_allclose(
-        output.t, [0.0, exp.t_ipp_usec * 1e-6], rtol=0, atol=1e-10,
+        output.t,
+        [0.0, exp.t_ipp_usec * 1e-6],
+        rtol=0,
+        atol=1e-10,
         err_msg="File with samp_offset shifted output times or it includs an incomplete IPP",
     )
 
@@ -219,7 +222,7 @@ def test_noiseless_normalized_cross_correlation(
     Alternating echo amplitudes of 1 and 3 have mean 2 and RMS sqrt(5)
     With constant-modulus TX this gives correlation 2/sqrt(5), not its square.
     """
-    raise NotImplementedError("needs the `.corr` to be implemented")
+
     exp = _experiment()
     cfg = _config(exp, PROPAGATION_SAMPLES).copy(
         min_range_gate=PROPAGATION_SAMPLES,
@@ -242,10 +245,18 @@ def test_noiseless_normalized_cross_correlation(
     variables = process.stack_vars([process.analyse_ipps(0)])
     out = process.generate_output(variables, 0, exp, cfg, process.pro_params)
 
-    assert np.all(np.isfinite(out.corr)), "Normalized correlation is not finite"
-    assert np.all((out.corr >= 0) & (out.corr <= 1)), "Normalized correlation must lie in [0, 1]"
+    assert np.all(np.isfinite(out.correlation)), "Normalized correlation is not finite"
+
+    # In data is in complex 64 thus the tolerance for that needs to be taken into account
+    tol = 20 * np.finfo(np.complex64).eps
+    assert np.all((out.correlation >= 0) & (out.correlation <= 1 + tol)), (
+        "Normalized correlation must lie in [0, 1]"
+    )
     np.testing.assert_allclose(
-        out.corr, expected_corr, rtol=0, atol=1e-6,
+        out.correlation,
+        expected_corr,
+        rtol=0,
+        atol=1e-6,
         err_msg="Noiseless normalized correlation does not match the known analytical correlation",
     )
 
@@ -262,7 +273,7 @@ def test_gaussian_noise_power(implementation: Impl, modeled_tx: bool, sigma: flo
     noise_rtol = 8 / np.sqrt(NOISE_IPPS * pulse_samples)
 
     out = _gaussian_recovery(implementation, modeled_tx, amplitude=0.0, sigma=sigma)
-    assert np.mean(out.noise_estimate_grid) == pytest.approx(expected_noise_power, rel=noise_rtol)
+    assert np.mean(out.noise_power_grid) == pytest.approx(expected_noise_power, rel=noise_rtol)
 
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
@@ -287,7 +298,7 @@ def test_gaussian_echo_power_recovery(
     snr_rtol = noise_rtol + 6 * power_sem / expected_signal_power
 
     out = _gaussian_recovery(implementation, modeled_tx, amplitude, sigma)
-    assert np.mean(out.noise_estimate_grid) == pytest.approx(expected_noise_power, rel=noise_rtol)
+    assert np.mean(out.noise_power_grid) == pytest.approx(expected_noise_power, rel=noise_rtol)
 
     # use the KNOWN injected noise power so a noise-estimator error cannot
     # compensate an incorrect signal normalization
@@ -459,9 +470,7 @@ def test_tx_extraction_or_generation(modeled_tx: bool, receiver_model: ReceiverC
     process = _process(Impl.numpy, exp, cfg, recorded)
     extracted = process.get_data(0, process.pro_params.read_length)
     padding = int(np.ceil(get_reciver_chain(receiver_model).delay))
-    expected_tx = tx[
-        TX_START_SAMPLES - padding : TX_START_SAMPLES + CODE.size * SAMPLES_PER_BAUD + padding
-    ]
+    expected_tx = tx[TX_START_SAMPLES - padding : TX_START_SAMPLES + CODE.size * SAMPLES_PER_BAUD + padding]
 
     # This checks GMFProcess extraction/generation
     # TODO: we probably dont want to enforce exact tx simulation replication with ours here? or do
@@ -475,7 +484,9 @@ def test_tx_extraction_or_generation(modeled_tx: bool, receiver_model: ReceiverC
     )
     # Since we have no noise, this actually checks if we got the entire pulse
     np.testing.assert_allclose(
-        np.sum(np.abs(extracted.tx[:, 0]) ** 2), np.sum(np.abs(tx) ** 2), rtol=1e-6,
+        np.sum(np.abs(extracted.tx[:, 0]) ** 2),
+        np.sum(np.abs(tx) ** 2),
+        rtol=1e-6,
         err_msg="TX extraction discarded part of the filtered pulse",
     )
 
@@ -594,7 +605,9 @@ def test_default_range_limit_includes_last_complete_echo(modeled_tx: bool) -> No
         atol=RANGE_ATOL_M,
         err_msg="Default range limit omitted the last complete echo or crossed an IPP limit",
     )
-    np.testing.assert_allclose(frequency_hz, 0, atol=DOPPLER_ATOL_HZ)
+    np.testing.assert_allclose(
+        frequency_hz, 0, atol=DOPPLER_ATOL_HZ, err_msg=f"Frequency not within {DOPPLER_ATOL_HZ} hz tolerance"
+    )
 
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)

@@ -214,7 +214,7 @@ def compute_process_params(
     if cfg_params.max_range_gate >= 0:
         _il0_max_range_gate = cfg_params.max_range_gate + _il0_rgs_min
     else:
-        # -1 includes the last full echo window, _il0_rgs_max is 
+        # -1 includes the last full echo window, _il0_rgs_max is
         # latest start sample at which the full padded echo fits
         # so we need +2 for indexing to work out
         _il0_max_range_gate = _il0_rgs_max + cfg_params.max_range_gate + 2

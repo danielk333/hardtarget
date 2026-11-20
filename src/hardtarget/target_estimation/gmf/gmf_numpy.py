@@ -70,7 +70,6 @@ def fast_gmf_np(
             index = sub_res + ri * cfg_params.range_gate_sub_resolution
             a_index = -1
             v_index = -1
-            best_spectrum = None
             for ai, acceleration in enumerate(trial_accelerations):
                 dec_signal[fft_indices] = echo if coarse_phasors is None else coarse_phasors[ai] * echo
                 ft = fft.fftshift(fft.fft(dec_signal))
@@ -93,11 +92,6 @@ def fast_gmf_np(
                     a_index = ai
                     # phase at the best acceleration and range rate
                     phases[index] = phi_est
-
-            # Refine acceleration and phase
-            dec_signal[pro_params.il0_dec_rx_window_indices + drg] = (
-                pro_params.fgmf_acceleration_phasors[a_index] * echo
-            )
 
             # Correct decoded signal
             full_decoded_signal = decoded_signal * np.exp(
@@ -175,13 +169,16 @@ def fast_gmf_np(
             # correlation[index] = mf_responses[index] / np.sqrt(tx_energy * rx_energy)
 
     if correlation.max() >= cfg_params.noise_corr_limit:
-        object_start = int(np.argmax(correlation) // cfg_params.range_gate_sub_resolution)
+        object_index = int(np.argmax(correlation) // cfg_params.range_gate_sub_resolution)
+        object_start = pro_params.rel_rgs[object_index]
+
     else:
         object_start = None
 
     noise_power = estimate_range_dependant_noise(
         rx=rx.reshape(-1, cfg_params.n_ipp),
         tx_len=int(tx.shape[0] / cfg_params.n_ipp),
+        tx_pulse_len=int((exp_def.t_tx_end_usec - exp_def.t_tx_start_usec) / exp_def.t_samp_usec),
         object_start=object_start,
         window_size=int(tx.shape[0] * cfg_params.noise_window_scale),
     )
