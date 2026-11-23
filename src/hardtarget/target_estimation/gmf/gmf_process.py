@@ -129,24 +129,21 @@ class GMFProcess(TargetEstimationProcess[GMFCfgParams, GMFProParams]):
         # e.g. a tx signal with multiple pulses with pauses between can be faster
         # computed by skipping the 0-tx periods inside the tx interval
 
-        # conjugate, so that when matched filtering, it will cancel out phase of transmit waveform.
-        # scale transmit waveform to unity power
-        # NOTE: we are doing this per TX signal if there is sub-resolution, it is assumed shape is
-        # (N, sub-resolution)
+        # TODO: conjugate thing? so that when matched filtering, it will cancel out phase of transmit waveform.
         tx_pwr = np.sum(np.abs(tx) ** 2.0, axis=0)
         tx_amp = np.sqrt(tx_pwr)
-        tx = tx / tx_amp[None, :]  # TODO: Should be divided by tx_pwr but results gets worse then.
 
         if np.any(tx_amp > self.cfg_params.tx_amp_limit):
             kwargs = {}
             if self.pro_params.implementation == Impl.cuda:
                 kwargs["gpu_id"] = 1 % self.cfg_params.node_gpus  # TODO:1 should be job.idx
 
-            mfvars = self.lib(
+            # NOTE: scale transmit waveform to unity power we are doing this per TX signal if there is sub-resolution,
+            # it is assumed shape is (N, sub-resolution) but since tx_amp can be zero we need to prevent blowup
+            np.divide(tx, tx_amp, out=tx, where=tx_amp > 0)
+            return self.lib(
                 tx, rx, np.array(tx_pwr), self.exp_def, self.cfg_params, self.pro_params, **kwargs
             )
-
-            return mfvars
         else:
             return MFVariables(
                 mf_responses=np.zeros((len(self.pro_params.ranges),), dtype=np.float64),
