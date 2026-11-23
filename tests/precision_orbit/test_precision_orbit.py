@@ -5,6 +5,10 @@ position and hardtargets range and velocity estimation from the eiscat uhf (Trom
 The object is noticed in the EISCAT_leo_mpark_2.1u_EI@uhf_20240704_100019_278878.hdf5 at 24-07-04T10:21:16
 """
 
+# TODO: this test is quite involved so i didnt really wanna copy-pasta the entire file to make the
+# metop-A test - made it an example instead, but we should still have it as a test i think so: how
+# do we generalize this a bit more?
+
 import argparse
 import datetime as dt
 import tempfile
