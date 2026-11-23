@@ -149,14 +149,6 @@ def fast_gmf_np(
                 mf_responses[index] = pwr
                 doppler_frequencies[index] = f_est
                 phases[index] = phi_est
-            else:
-                # Evaluate phase at the selected FFT frequency using the actual
-                # sample times, including IPP gaps
-                phases[index] = np.angle(
-                    np.sum(
-                        full_decoded_signal * np.exp(-2j * np.pi * doppler_frequencies[index] * full_times)
-                    )
-                )
 
             # Correlate
             tx_energy = np.sum(np.abs(tx[:, sub_res]) ** 2)
@@ -164,9 +156,12 @@ def fast_gmf_np(
             corrected_signal = full_decoded_signal * np.exp(
                 -2j * np.pi * doppler_frequencies[index] * full_times
             )
-            correlation[index] = np.abs(np.sum(corrected_signal)) / np.sqrt(tx_energy * rx_energy)
-            # If tx divided by tx_pwr
-            # correlation[index] = mf_responses[index] / np.sqrt(tx_energy * rx_energy)
+            projection = np.sum(corrected_signal)
+            if not (cfg_params.refine_doppler or cfg_params.refine_acceleration):
+                mf_responses[index] = np.abs(projection) ** 2
+                phases[index] = np.angle(projection)
+            if tx_energy > 0 and rx_energy > 0:
+                correlation[index] = np.abs(projection) / np.sqrt(tx_energy * rx_energy)
 
     if correlation.max() >= cfg_params.noise_corr_limit:
         object_index = int(np.argmax(correlation) // cfg_params.range_gate_sub_resolution)
