@@ -8,7 +8,7 @@ Some assumptions:
 - Receiver-delay tests use stationary targets so filter response to Doppler cannot be confused with timing errors.
 - All synthetic echoes apply Doppler before the receiver filter and decimator.
 - TX and RX have the same IQ convention and clock, with no additional delays.
-- Signals are noiseless except in the Gaussian noise/power tests.
+- Signals are noiseless except in the noise and power tests.
 - Away-positive velocity doppler convention.
 """
 
@@ -24,6 +24,8 @@ from scipy.constants import c
 
 from hardtarget.constants import Impl, ReceiverChainModel
 from hardtarget.data_simulation.receiver_chain import get_reciver_chain
+from hardtarget.target_estimation.dpt.dpt_process import DPTProcess
+from hardtarget.target_estimation.dpt.types import DPTCfgParams
 from hardtarget.target_estimation.gmf.gmf_process import GMFProcess
 from hardtarget.target_estimation.gmf.types import GMFCfgParams
 from hardtarget.target_estimation.types import MFOutArgs
@@ -42,6 +44,7 @@ RANGE_ATOL_M = 1e-6
 DOPPLER_ATOL_HZ = 1e-3
 PHASE_ATOL_RAD = 1e-4
 IMPLEMENTATIONS = [Impl.numpy, Impl.c]
+ESTIMATORS = [(GMFProcess, GMFCfgParams), (DPTProcess, DPTCfgParams)]
 RECEIVERS = [
     ReceiverChainModel.b414d15_gaus,
     ReceiverChainModel.mu2004,
@@ -132,9 +135,8 @@ def _config(exp: ExpDef, delay_samples: float) -> GMFCfgParams:
     )
 
 
-def _process(implementation: Impl, exp: ExpDef, cfg: GMFCfgParams, recorded: npt.NDArray) -> GMFProcess:
-    # hack a reader
-    reader = SimpleNamespace(
+def _reader(exp: ExpDef, recorded: npt.NDArray) -> SimpleNamespace:
+    return SimpleNamespace(
         exp_def=exp,
         cache_state=False,
         epoch_bounds=(0, recorded.size * exp.t_samp_usec),
@@ -142,7 +144,10 @@ def _process(implementation: Impl, exp: ExpDef, cfg: GMFCfgParams, recorded: npt
         read=lambda channel, start, length: recorded[start : start + length].copy(),
         pointing=lambda start: SimpleNamespace(azimuth=0.0, elevation=90.0),
     )
-    return GMFProcess(cfg, reader, impl=implementation)
+
+
+def _process(implementation: Impl, exp: ExpDef, cfg: GMFCfgParams, recorded: npt.NDArray) -> GMFProcess:
+    return GMFProcess(cfg, _reader(exp, recorded), impl=implementation)
 
 
 def _estimate(process: GMFProcess, first_sample: int = 0) -> tuple[float, float, float]:
@@ -182,6 +187,7 @@ def _gaussian_recovery(implementation: Impl, modeled_tx: bool, amplitude: float,
         max_range_gate=PROPAGATION_SAMPLES + 1,
         tx_signal_model=modeled_tx,
         refine_doppler=False,
+        num_cohints_per_file=NOISE_IPPS,
     )
     tx, unit_recorded = _recording(exp, PROPAGATION_SAMPLES, n_ipp=NOISE_IPPS)
     rng = np.random.default_rng(20240704)
@@ -193,11 +199,8 @@ def _gaussian_recovery(implementation: Impl, modeled_tx: bool, amplitude: float,
         recorded[first : first + pulse_samples] = tx[first : first + pulse_samples]
 
     process = _process(implementation, exp, cfg, recorded)
-    # have to mock this for `generate_output`
-    process.data.pointing = lambda sample: SimpleNamespace(azimuth=0.0, elevation=90.0)
-    results = process.stack_vars([process.analyse_ipps(ipp * exp.ipp_samps) for ipp in range(NOISE_IPPS)])
-    # using generate_output also tests noise pooling and such
-    return process.generate_output(results, 0, exp, cfg, process.pro_params)
+    out, _, _, _ = process.run(comm_rank=0, comm_size=1)["data"][0]
+    return out
 
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
@@ -229,8 +232,10 @@ def test_noiseless_normalized_cross_correlation(
         max_range_gate=PROPAGATION_SAMPLES + 1,
         tx_signal_model=modeled_tx,
         refine_doppler=refine_doppler,
+        frequency_decimation=5,
     )
-    _, recorded = _recording(exp, PROPAGATION_SAMPLES)
+    # Exact FFT bin with appreciable phase rotation across a five-sample block.
+    _, recorded = _recording(exp, PROPAGATION_SAMPLES, doppler_hz=20_000)
     pulse_samples = CODE.size * SAMPLES_PER_BAUD
     echo_start = TX_START_SAMPLES + PROPAGATION_SAMPLES
 
@@ -245,19 +250,23 @@ def test_noiseless_normalized_cross_correlation(
     variables = process.stack_vars([process.analyse_ipps(0)])
     out = process.generate_output(variables, 0, exp, cfg, process.pro_params)
 
-    assert np.all(np.isfinite(out.correlation)), "Normalized correlation is not finite"
-
-    # In data is in complex 64 thus the tolerance for that needs to be taken into account
-    tol = 20 * np.finfo(np.complex64).eps
-    assert np.all((out.correlation >= 0) & (out.correlation <= 1 + tol)), (
+    tolerance = 1e-6
+    assert np.all((out.correlation >= 0) & (out.correlation <= 1 + tolerance)), (
         "Normalized correlation must lie in [0, 1]"
     )
     np.testing.assert_allclose(
         out.correlation,
         expected_corr,
         rtol=0,
-        atol=1e-6,
+        atol=tolerance,
         err_msg="Noiseless normalized correlation does not match the known analytical correlation",
+    )
+    mean_amplitude = amplitude * np.mean(sample_amplitudes)
+    np.testing.assert_allclose(
+        out.mf_response,
+        pulse_samples * mean_amplitude**2,
+        rtol=tolerance,
+        err_msg="Coherent echo power differs from the analytical power at nonzero Doppler",
     )
 
 
@@ -307,6 +316,42 @@ def test_gaussian_echo_power_recovery(
     assert recovered_amplitude == pytest.approx(amplitude, abs=amplitude_atol)
 
     assert np.mean(out.snr) == pytest.approx(expected_snr, rel=snr_rtol)
+
+
+@pytest.mark.parametrize("process_type, config_type", ESTIMATORS, ids=["gmf", "dpt"])
+@pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
+def test_input_power_with_fractional_filtered_template(
+    process_type,
+    config_type,
+    implementation,
+) -> None:
+    exp = _experiment(ReceiverChainModel.triangular_fir)
+    n_ipp = 2
+    amplitude = 1.7
+    delay = PROPAGATION_SAMPLES + 1 / 3
+    tx, unit_recording = _recording(exp, delay, n_ipp=n_ipp)
+    unit_echo = unit_recording - tx
+    recorded = tx + amplitude * unit_echo
+    cfg = config_type(
+        n_ipp=n_ipp,
+        min_range_gate=PROPAGATION_SAMPLES,
+        max_range_gate=PROPAGATION_SAMPLES + 1,
+        range_gate_sub_resolution=3,
+        frequency_decimation=2,
+        refine_doppler=True,
+        tx_signal_model=True,
+        min_acceleration=0,
+        max_acceleration=0,
+    )
+    process = process_type(cfg, _reader(exp, recorded), impl=Impl.numpy)
+
+    variables = process.analyse_ipps(0)
+    peak = np.argmax(variables.mf_responses)
+    assert process.pro_params.ranges[peak] == pytest.approx(c * delay / exp.sample_rate, abs=RANGE_ATOL_M)
+    unit_energy = np.vdot(unit_echo, unit_echo).real
+    assert variables.mf_responses[peak] == pytest.approx(amplitude**2 * unit_energy, rel=1e-6)
+    assert variables.mf_responses[peak] / variables.tx_pwr[peak] == pytest.approx(amplitude**2, rel=1e-6)
+    assert variables.correlation[peak] == pytest.approx(1, abs=1e-6)
 
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
