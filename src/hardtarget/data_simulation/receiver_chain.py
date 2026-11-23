@@ -205,6 +205,22 @@ def get_reciver_chain(model: ReceiverChainModel | str) -> DigitalReceiverChain:
         filt = TriangularFIRFilter
     elif model == ReceiverChainModel.none:
         filt = DigitalReceiverChain()
+    elif Path(model).suffix == ".fir":
+        # TODO: this is kindof a hack i dont like but i didnt know how to easily add a receiver
+        # chain in here based on the file without hardcoding it. So maybe this can be solved in a
+        # good way like generating the receiver chain in the script from a function that has the
+        # below and then being a allowed to pass in that chain directly, instead of passing in the
+        # str enum instance? something like that
+        _, _, taps, decimation = get_impresp(model, p_dtau=0)
+        if not np.allclose(taps, taps[::-1]):
+            raise ValueError("Delay compensation for a FIR file requires symmetric taps")
+
+        def causal_model(x: npt.NDArray[np.complexfloating]) -> npt.NDArray[np.complexfloating]:
+            return sc_signal.lfilter(taps, [1.0], x)[::decimation]
+
+        filt = DigitalReceiverChain(
+            causal_model=causal_model, delay=(taps.size - 1) / (2 * decimation), decimation=decimation
+        )
     else:
         raise ValueError(
             f"No reciver chain available with name: {model}, available models are: {'/'.join(ReceiverChainModel)} "
