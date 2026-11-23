@@ -258,6 +258,7 @@ def estimate_pulse_phase_flips(
     matched_frequency: float,
     template_source: str,
     matched_reference_frequency: float = 0.0,
+    max_transition_amplitude: float = np.inf,
 ) -> PhaseFlipEstimate:
     """Fit three samples at each transition, then fit their propagation delays.
 
@@ -349,7 +350,7 @@ def estimate_pulse_phase_flips(
             boundary = flip * samples_per_baud
             candidates = np.arange(max(0, boundary - margin), min(envelope.size, boundary + margin + 1))
             center = candidates[np.argmin(np.abs(envelope[candidates]))]
-            if center == 0 or center == envelope.size - 1:
+            if center == 0 or center == envelope.size - 1 or abs(envelope[center]) > max_transition_amplitude:
                 continue
             sample_indices = center - 1 + samples
 
