@@ -75,6 +75,9 @@ def fit_transition(
 
     # Derivatives of the same piecewise-linear model, with zero slope outside
     # its support. Propagate noise through the scalar least-squares solution.
+    # With equal sample variances this reduces to Eq. (33) of Markkanen et al.
+    # (2013) for a linearized delay fit. One sample gives their Eq. (29).
+    # https://conference.sdo.esoc.esa.int/proceedings/sdc6/paper/194/SDC6-paper194.pdf
     cells = np.searchsorted(response.x, samples - result.x, side="right") - 1
     inside = (cells >= 0) & (cells < response.x.size - 1)
     slopes = np.zeros(points.size)
