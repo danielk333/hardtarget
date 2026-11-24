@@ -97,9 +97,12 @@ int fdpt(
             // FFT shift the tau peak
             in_tau_peak = (in_tau_peak + dec_tau_samp / 2) % dec_tau_samp;
 
+            // calculate peaks
+            range_accelerations[ind] = accelerations[in_tau_peak];
+
             // Compute phasor for choosen acceleration
             compute_acceleration_phasor(
-                acceleration_phasor, full_times, accelerations[in_tau_peak], echo_len, wavelength, frequency_decimation
+                acceleration_phasor, full_times, range_accelerations[ind], echo_len, wavelength, frequency_decimation
             );
             // Echo * acceleration phasor
             multiply_acc_phasors(in, echo, echo_len, acceleration_phasor, 0, dec_rx_inds, drg);
@@ -110,14 +113,7 @@ int fdpt(
             fft_shift_1d(out, dec_signal_len);
 
             in_peak = find_fftwf_peak(out, dec_signal_len);
-
-            float real = crealf(out[in_peak]);
-            float imag = cimagf(out[in_peak]);
-            mf_response[ind] = (real * real) + (imag * imag);
             doppler_frequencies[ind] = fft_frequencies[in_peak];
-            range_accelerations[ind] = accelerations[in_tau_peak];
-            phases[ind] = atan2f(imag, real);
-
             // Full decoded signal
             compensate_doppler_drift(
                 decoded_signal, decoded_signal, full_times, range_accelerations[ind], wavelength, tx_len
@@ -138,27 +134,28 @@ int fdpt(
                 doppler_frequencies[ind] = dtft_solve(
                     decoded_signal,
                     full_times,
-                    echo_len,
+                    tx_len,
                     fft_frequencies[v_ind_m],
                     fft_frequencies[v_ind_p],
                     &mf_response[ind],
                     &phases[ind]
                 );
-            } else {
-                double complex sum = dtft_fractor_sum(doppler_frequencies[ind], decoded_signal, full_times, tx_len);
-                double real = creal(sum);
-                double imag = cimag(sum);
-                mf_response[ind] = (real * real) + (imag * imag);
+            }
+            double complex sum = dtft_fractor_sum(doppler_frequencies[ind], decoded_signal, full_times, tx_len);
+
+            double real = creal(sum);
+            double imag = cimag(sum);
+            double magnitude = hypot(real, imag);
+
+            if (!refine_doppler && !refine_acceleration) {
+                mf_response[ind] = magnitude * magnitude;
                 phases[ind] = atan2(imag, real);
             }
 
-            // Calculate correlation
             double tx_energy = compute_signal_energy(tx, tx_len, sub_res_len, sri, NULL);
             double rx_energy = compute_signal_energy(rx, tx_len, 1, rgs[ri], il1_rx_window);
-            if (tx_energy > 0 && rx_energy > 0) {
-                correlation[ind] = compute_correlation(
-                    decoded_signal, full_times, tx_len, doppler_frequencies[ind], tx_energy * rx_energy
-                );
+            if (tx_energy > 0.0 && rx_energy > 0.0) {
+                correlation[ind] = magnitude / sqrt(tx_energy * rx_energy);
             }
         }
     }

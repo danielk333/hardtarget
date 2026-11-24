@@ -119,6 +119,7 @@ def test_verify_analysis_orbit_data(
     if SAT == "2B":
         start_time = str_to_dt("2024-07-04T10:21:17.200")
         end_time = str_to_dt("2024-07-04T10:21:19.700")
+        cfg.copy(tx_is_conjugated=True)
         # NOTE: For quick debugging
         # start_time = str_to_dt("2024-07-04T10:21:18.000")
         # end_time = str_to_dt("2024-07-04T10:21:19.000")

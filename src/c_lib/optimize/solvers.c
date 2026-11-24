@@ -14,18 +14,119 @@
 #endif
 
 // ------- DOPPLER --------
+/*
+double complex
+dtft_fractor_sum(double freq, const fftwf_complex* decoded_signal, const double* full_times, int signal_len) {
+    if (signal_len == 0) {
+        return 0.0 + 0.0 * I;
+    }
+
+    const double omega = -2.0 * M_PI * freq;
+
+    // Initial complex rotation
+    const double theta0 = omega * full_times[0];
+
+    double pr = cos(theta0);
+    double pi = sin(theta0);
+
+    // Rotation between consecutive samples
+    const double dt = full_times[1] - full_times[0];
+    const double theta_step = omega * dt;
+
+    const double qr = cos(theta_step);
+    const double qi = sin(theta_step);
+
+    double sum_real = 0.0;
+    double sum_imag = 0.0;
+
+    for (int n = 0; n < signal_len; n++) {
+        const double xr = crealf(decoded_signal[n]);
+        const double xi = cimagf(decoded_signal[n]);
+
+        // Complex multiplication: p * x
+        sum_real += pr * xr - pi * xi;
+        sum_imag += pr * xi + pi * xr;
+
+        // Calculate next rotation: p = p * q
+        const double next_pr = pr * qr - pi * qi;
+        const double next_pi = pr * qi + pi * qr;
+
+        pr = next_pr;
+        pi = next_pi;
+
+        // Periodically correct floating-point drift
+        if ((n & 127) == 127) {
+            const double inv_norm = 1.0 / hypot(pr, pi);
+            pr *= inv_norm;
+            pi *= inv_norm;
+        }
+    }
+
+    return sum_real + sum_imag * I;
+}*/
 
 double complex
 dtft_fractor_sum(double freq, const fftwf_complex* decoded_signal, const double* full_times, int signal_len) {
-    double complex sum = 0.0 + 0.0 * I;
-    const double minus_two_pi_f = -2.0 * M_PI * freq;
+    if (signal_len <= 0) {
+        return 0.0 + 0.0 * I;
+    }
+
+    const double omega = -2.0 * M_PI * freq;
+
+    double sum_real = 0.0;
+    double sum_imag = 0.0;
+
+    // Initial rotation
+    double theta = omega * full_times[0];
+    double pr = cos(theta);
+    double pi = sin(theta);
+
+    // Default sampling interval
+    const double dt = full_times[1] - full_times[0];
+
+    const double step_theta = omega * dt;
+    const double qr = cos(step_theta);
+    const double qi = sin(step_theta);
 
     for (int n = 0; n < signal_len; n++) {
-        double theta = minus_two_pi_f * full_times[n];
-        double complex dtft_fractor = cos(theta) + sin(theta) * I;
-        sum += dtft_fractor * (double complex)(decoded_signal[n]);
+        // Accumulate DTFT
+        const double xr = crealf(decoded_signal[n]);
+        const double xi = cimagf(decoded_signal[n]);
+
+        sum_real += pr * xr - pi * xi;
+        sum_imag += pr * xi + pi * xr;
+
+        if (n == signal_len - 1) {
+            break;
+        }
+
+        const double actual_dt = full_times[n + 1] - full_times[n];
+
+        if (fabs(actual_dt - dt) > 1e-12) {
+            // Irregular step: calculate exact rotation
+            theta = omega * full_times[n + 1];
+
+            pr = cos(theta);
+            pi = sin(theta);
+
+        } else {
+            // Regular step: recursive rotation
+            const double next_pr = pr * qr - pi * qi;
+            const double next_pi = pr * qi + pi * qr;
+
+            pr = next_pr;
+            pi = next_pi;
+        }
+
+        // Correct numerical drift
+        if ((n & 127) == 127) {
+            const double norm = hypot(pr, pi);
+            pr /= norm;
+            pi /= norm;
+        }
     }
-    return sum;
+
+    return sum_real + sum_imag * I;
 }
 
 double dtft_optimize_fun(double freq, const fftwf_complex* decoded_signal, const double* full_times, int signal_len) {

@@ -95,13 +95,14 @@ class DPTProcess(TargetEstimationProcess[DPTCfgParams, DPTProParams]):
         # e.g. a tx signal with multiple pulses with pauses between can be faster
         # computed by skipping the 0-tx periods inside the tx interval
 
-        # conjugate, so that when matched filtering, it will cancel out phase of transmit waveform.
-        # scale transmit waveform to unity power
-        tx_pwr = np.sum(np.abs(tx) ** 2.0)
+        # TODO: conjugate thing? so that when matched filtering, it will cancel out phase of transmit waveform.
+        tx_pwr = np.sum(np.abs(tx) ** 2.0, axis=0)
         tx_amp = np.sqrt(tx_pwr)
-        tx = tx / tx_amp
 
-        if tx_amp > self.cfg_params.tx_amp_limit:
+        if np.any(tx_amp > self.cfg_params.tx_amp_limit):
+            # NOTE: scale transmit waveform to unity power we are doing this per TX signal if there is sub-resolution,
+            # it is assumed shape is (N, sub-resolution) but since tx_amp can be zero we need to prevent blowup
+            np.divide(tx, tx_amp, out=tx, where=tx_amp > 0)
             mfvars = self.lib(
                 tx,
                 rx,
