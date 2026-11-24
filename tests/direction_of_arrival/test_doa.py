@@ -43,8 +43,8 @@ class TestDOA:
 
             cfg = DOACfgParams(
                 n_ipp=1,
-                min_range_gate=81,
-                max_range_gate=166,
+                min_range_gate=-1,
+                max_range_gate=-1,
                 cache=False,
                 elevation_limit=0,
                 resolution=80,
