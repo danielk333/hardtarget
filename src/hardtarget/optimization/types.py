@@ -42,7 +42,7 @@ class MFOptimizeVariables(NamedTuple):
     range_rates_opt: npt.NDArray[np.float64]
     range_accelerations_opt: npt.NDArray[np.float64]
     mf_opt_response: npt.NDArray[np.float64]  # peak magnitude
-    dc: npt.NDArray[np.float32]
+    noise_power: npt.NDArray[np.float32]
     t: npt.NDArray[np.float32]
 
 
@@ -52,12 +52,12 @@ class MFOptimizeOutArgs(OutputBase):
     range_rates_opt: npt.NDArray[np.float64]
     range_accelerations_opt: npt.NDArray[np.float64]
     mf_opt_response: npt.NDArray[np.float64]
-    dc: npt.NDArray[np.float32]
+    noise_power: npt.NDArray[np.float32]
 
 
 class OptStart(NamedTuple):
     ranges: float = 0.0
     range_rates: float = 0.0
     range_accelerations: float = 0.0
-    dc: float = 0.0
+    noise_power: float = 0.0
     t: float = 0.0

@@ -198,6 +198,7 @@ def compute_process_params(
     tx_stencil = np.full((read_length,), False, dtype=bool)
 
     # ---- start and end samples ----
+    rx_start_samp = usec_to_samp(exp_def.t_rx_start_usec)
     rx_end_samp = usec_to_samp(exp_def.t_rx_end_usec)
     tx_start_samp, tx_end_samp = get_tx_window(exp_def, cfg_params)
     tx_pulse_samps = tx_end_samp - tx_start_samp
@@ -209,8 +210,10 @@ def compute_process_params(
     # zero range gate means zero sample delay relative to TX start
     _il0_rgs_min = tx_start_samp
     _il0_rgs_max = rx_end_samp - tx_pulse_samps
-    _il0_min_range_gate = cfg_params.min_range_gate
+    _il0_min_range_gate = cfg_params.min_range_gate if cfg_params.min_range_gate >= 0 else rx_start_samp
     _il0_min_range_gate += _il0_rgs_min
+
+    # If max_range_gate not specified set last sample a whole code could fit.
     if cfg_params.max_range_gate >= 0:
         _il0_max_range_gate = cfg_params.max_range_gate + _il0_rgs_min
     else:

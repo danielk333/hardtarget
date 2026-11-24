@@ -47,16 +47,6 @@ class DPTProcess(TargetEstimationProcess[DPTCfgParams, DPTProParams]):
             f"ipp_delay_parameter: {cfg_params.ipp_delay_parameter} can not be larger or equal to n_ipp: {cfg_params.n_ipp}"
         )
 
-        # Sample times in the decimated il0d vector
-        _rx_win_t = np.arange(pro_params.read_length) / exp_def.sample_rate
-        _il0_rx_stencil_indices = np.argwhere(pro_params.rx_stencil).flatten()
-        _rx_win_t = _rx_win_t[_il0_rx_stencil_indices]
-        _rx_win_t = _rx_win_t[pro_params.il1_rx_window_indices]
-        # take the decimated times as the center-points of decimated samples
-        _rx_win_t_dec = np.mean(_rx_win_t.reshape(-1, cfg_params.frequency_decimation), axis=-1)
-        # Time vector relative detected range-gate
-        times2 = _rx_win_t_dec**2.0
-
         decimated_ipp_delay_parameter = np.floor(
             exp_def.ipp_samps * cfg_params.ipp_delay_parameter / cfg_params.frequency_decimation
         ).astype(np.int64)
@@ -66,7 +56,7 @@ class DPTProcess(TargetEstimationProcess[DPTCfgParams, DPTProParams]):
         accelerations = fft.fftshift(
             fft.fftfreq(_max_accels_len, d=cfg_params.frequency_decimation / exp_def.sample_rate)
         )
-        accelerations = accelerations * exp_def.wavelength * 2 / _step  # m/s^2
+        accelerations = accelerations * exp_def.wavelength / _step  # m/s^2
 
         # filter accels
         _accel_inds = np.logical_and(
@@ -74,23 +64,11 @@ class DPTProcess(TargetEstimationProcess[DPTCfgParams, DPTProParams]):
         )
         inds_accelerations = np.argwhere(_accel_inds).flatten().astype(np.int32)
 
-        # precalculate phasors corresponding to different accelerations
-        # TODO: this size problem can be fixed by only computing the ones inside _accel_inds
-        # this might even be removed since its easy to compute just one for the amplitude and phase
-        # computation, we are not looping trough them like with gmf
-        acceleration_phasors = np.exp(
-            -1j * np.pi * np.outer(accelerations, times2) / exp_def.wavelength
-        ).astype(np.complex64)
-
-        fgmf_acceleration_phasors = acceleration_phasors[_accel_inds, :]
-
         return DPTProParams(
             **asdict(pro_params),
             decimated_ipp_delay_parameter=decimated_ipp_delay_parameter,
-            inds_accelerations=inds_accelerations,
+            inds_accelerations=inds_accelerations,  # TODO: Can be removed
             accelerations=accelerations,
-            acceleration_phasors=acceleration_phasors,
-            fgmf_acceleration_phasors=fgmf_acceleration_phasors,
         )
 
     def analyse_ipps(self, start_sample: int) -> MFVariables:

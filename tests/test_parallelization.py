@@ -66,8 +66,8 @@ def get_test_data():
     cfg = {
         "n_ipp": 1,
         "ipp_offset": 0,
-        "min_range_gate": 81,
-        "max_range_gate": 140,
+        "min_range_gate": -1,
+        "max_range_gate": -1,
         "range_gate_step": 1,
         "num_cohints_per_file": 50,
         "cache": False,

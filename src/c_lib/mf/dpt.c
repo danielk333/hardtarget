@@ -16,37 +16,35 @@ int fdpt(
     float* rx,                    // 3
     int rx_len,                   // 4
     int sub_res_len,              // 5
-    float* acc_phasors,           // 6
-    double* accelerations,        // 7
-    int* rgs,                     // 8
-    int n_rg,                     // 9
-    int frequency_decimation,     // 10
-    int decimation,               // 11
-    float wavelength,             // 12
-    double* mf_response,          // 13
-    double* doppler_frequencies,  // 14
-    double* range_accelerations,  // 15
-    double* phases,               // 16
-    double* correlation,          // 17
-    int* il0_rx_window,           // 18
-    int* il1_rx_window,           // 19
-    int* dec_rx_inds,             // 20
-    int dec_signal_len,           // 21
-    int dec_tau_samp,             // 22
-    double* fft_frequencies,      // 23
-    int fft_frequencies_len,      // 24
-    float sample_rate,            // 25
-    int refine_acceleration,      // 26
-    int refine_doppler            // 27
+    double* accelerations,        // 6
+    int* rgs,                     // 7
+    int n_rg,                     // 8
+    int frequency_decimation,     // 9
+    int decimation,               // 10
+    float wavelength,             // 11
+    double* mf_response,          // 12
+    double* doppler_frequencies,  // 13
+    double* range_accelerations,  // 14
+    double* phases,               // 15
+    double* correlation,          // 16
+    int* il0_rx_window,           // 17
+    int* il1_rx_window,           // 18
+    int* dec_rx_inds,             // 19
+    int dec_signal_len,           // 20
+    int dec_tau_samp,             // 21
+    double* fft_frequencies,      // 22
+    int fft_frequencies_len,      // 23
+    float sample_rate,            // 24
+    int refine_acceleration,      // 25
+    int refine_doppler            // 26
 ) {
     fftwf_complex* echo;
     fftwf_complex* in;
     fftwf_complex* in_tau;
     fftwf_complex* out;
     fftwf_complex* out_tau;
-    fftwf_complex* dec_opt_signal;
     fftwf_complex* decoded_signal;
-
+    fftwf_complex* acceleration_phasor;
     fftwf_plan p;
     fftwf_plan p_tau;
     int echo_len;
@@ -57,19 +55,16 @@ int fdpt(
     out = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * dec_signal_len);
     in_tau = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * dec_tau_samp);
     out_tau = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * dec_tau_samp);
-    dec_opt_signal = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * echo_len);
     decoded_signal = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * tx_len);
+    acceleration_phasor = fftwf_malloc(sizeof(fftwf_complex) * echo_len);
 
-    float* ft2 = (float*)malloc(sizeof(float) * dec_signal_len);
     double* full_times = (double*)malloc((size_t)tx_len * sizeof(double));
-
     double full_sample_rate = (double)sample_rate / (double)decimation;
 
     p = fftwf_plan_dft_1d(dec_signal_len, in, out, FFTW_FORWARD, FFT_PLAN_ID);
     p_tau = fftwf_plan_dft_1d(dec_tau_samp, in_tau, out_tau, FFTW_FORWARD, FFT_PLAN_ID);
     int in_tau_peak;
     int in_peak;
-    int phasor_i;
 
     // for each range gate
     for (int ri = 0; ri < n_rg; ri++) {
@@ -101,10 +96,13 @@ int fdpt(
 
             // FFT shift the tau peak
             in_tau_peak = (in_tau_peak + dec_tau_samp / 2) % dec_tau_samp;
-            // Calculate phasor location in array
-            phasor_i = 2 * in_tau_peak * echo_len;
 
-            multiply_acc_phasors(in, echo, echo_len, acc_phasors, phasor_i, dec_rx_inds, drg);
+            // Compute phasor for choosen acceleration
+            compute_acceleration_phasor(
+                acceleration_phasor, full_times, accelerations[in_tau_peak], echo_len, wavelength, frequency_decimation
+            );
+            // Echo * acceleration phasor
+            multiply_acc_phasors(in, echo, echo_len, acceleration_phasor, 0, dec_rx_inds, drg);
 
             // fft in and store result in out
             fftwf_execute(p);
@@ -147,25 +145,31 @@ int fdpt(
                     &phases[ind]
                 );
             } else {
-                phases[ind] = compute_phase(decoded_signal, full_times, tx_len, doppler_frequencies[ind]);
+                double complex sum = dtft_fractor_sum(doppler_frequencies[ind], decoded_signal, full_times, tx_len);
+                double real = creal(sum);
+                double imag = cimag(sum);
+                mf_response[ind] = (real * real) + (imag * imag);
+                phases[ind] = atan2(imag, real);
             }
 
             // Calculate correlation
             double tx_energy = compute_signal_energy(tx, tx_len, sub_res_len, sri, NULL);
             double rx_energy = compute_signal_energy(rx, tx_len, 1, rgs[ri], il1_rx_window);
-            correlation[ind] = compute_correlation(
-                decoded_signal, full_times, tx_len, doppler_frequencies[ind], tx_energy * rx_energy
-            );
+            if (tx_energy > 0 && rx_energy > 0) {
+                correlation[ind] = compute_correlation(
+                    decoded_signal, full_times, tx_len, doppler_frequencies[ind], tx_energy * rx_energy
+                );
+            }
         }
     }
-    free(ft2);
     fftwf_free(decoded_signal);
     fftwf_free(in);
     fftwf_free(out);
     fftwf_free(in_tau);
     fftwf_free(out_tau);
     fftwf_free(echo);
-    fftwf_free(dec_opt_signal);
+    fftwf_free(acceleration_phasor);
+    fftwf_free(full_times);
     fftwf_destroy_plan(p);
     fftwf_destroy_plan(p_tau);
     return 0;  // Success

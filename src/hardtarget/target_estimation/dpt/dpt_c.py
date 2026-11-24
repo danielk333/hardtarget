@@ -46,28 +46,27 @@ def fast_dpt_c(
         rx,  # 2
         rx.size,  # 4
         cfg_params.range_gate_sub_resolution,  # 5
-        pro_params.acceleration_phasors,  # 6
-        pro_params.accelerations,  # 7
-        pro_params.rel_rgs,  # 8
-        pro_params.rel_rgs.size,  # 9
-        cfg_params.frequency_decimation,  # 10
-        pro_params.decimation,  # 11
-        exp_def.wavelength,  # 12
-        mf_responses,  # 13
-        doppler_frequencies,  # 14
-        range_accelerations,  # 15
-        phases,  # 16
-        correlation,  # 17
-        pro_params.il0_rx_window_indices,  # 18
-        pro_params.il1_rx_window_indices,  # 19
-        pro_params.il0_dec_rx_window_indices.astype("i4"),  # 20
-        pro_params.decimated_read_length,  # 21
-        pro_params.decimated_ipp_delay_parameter,  # 22
-        pro_params.fft_frequencies,  # 23
-        len(pro_params.fft_frequencies),  # 24
-        exp_def.sample_rate,  # 25
-        cfg_params.refine_acceleration,  # 26
-        cfg_params.refine_doppler,  # 27
+        pro_params.accelerations,  # 6
+        pro_params.rel_rgs,  # 7
+        pro_params.rel_rgs.size,  # 8
+        cfg_params.frequency_decimation,  # 9
+        pro_params.decimation,  # 10
+        exp_def.wavelength,  # 11
+        mf_responses,  # 12
+        doppler_frequencies,  # 13
+        range_accelerations,  # 14
+        phases,  # 15
+        correlation,  # 16
+        pro_params.il0_rx_window_indices,  # 17
+        pro_params.il1_rx_window_indices,  # 18
+        pro_params.il0_dec_rx_window_indices.astype("i4"),  # 19
+        pro_params.decimated_read_length,  # 20
+        pro_params.decimated_ipp_delay_parameter,  # 21
+        pro_params.fft_frequencies,  # 22
+        len(pro_params.fft_frequencies),  # 23
+        exp_def.sample_rate,  # 24
+        cfg_params.refine_acceleration,  # 25
+        cfg_params.refine_doppler,  # 26
     )
 
     if error_code != 0:

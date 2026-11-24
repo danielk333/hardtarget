@@ -21,7 +21,7 @@ def plot_optimization_peaks(
     If limit is set data points above limit will be highlighted.
     """
 
-    nf_vec = np.nanmedian(out_data.dc, axis=0)
+    nf_vec = np.nanmedian(out_data.noise_power, axis=0)
     nf_vec = nf_vec.reshape((1, nf_vec.size))
     nf_range = np.nanmedian(nf_vec, axis=0)
 

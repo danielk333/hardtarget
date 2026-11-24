@@ -20,34 +20,34 @@ int fgmf(
     float* rx,                    // 3
     int rx_len,                   // 4
     int sub_res_len,              // 5
-    float* acc_phasors,           // 6
+    double* accelerations,        // 6
     int n_accs,                   // 7
-    double* accelerations,        // 8
-    int* rgs,                     // 9
-    int n_rg,                     // 10
-    int frequency_decimation,     // 11
-    int decimation,               // 12
-    float wavelength,             // 13
-    double* mf_response,          // 14
-    double* doppler_frequencies,  // 15
-    double* range_accelerations,  // 16
-    double* phases,               // 17
-    double* correlation,          // 18
-    int* il0_rx_window,           // 19
-    int* il1_rx_window,           // 20
-    int* dec_rx_inds,             // 21
-    int dec_signal_len,           // 22
-    double* fft_frequencies,      // 23
-    int fft_frequencies_len,      // 24
-    float sample_rate,            // 25
-    int refine_acceleration,      // 26
-    int refine_doppler            // 27
+    int* rgs,                     // 8
+    int n_rg,                     // 9
+    int frequency_decimation,     // 10
+    int decimation,               // 11
+    float wavelength,             // 12
+    double* mf_response,          // 13
+    double* doppler_frequencies,  // 14
+    double* range_accelerations,  // 15
+    double* phases,               // 16
+    double* correlation,          // 17
+    int* il0_rx_window,           // 18
+    int* il1_rx_window,           // 19
+    int* dec_rx_inds,             // 20
+    int dec_signal_len,           // 21
+    double* fft_frequencies,      // 22
+    int fft_frequencies_len,      // 23
+    float sample_rate,            // 24
+    int refine_acceleration,      // 25
+    int refine_doppler            // 26
 ) {
     fftwf_complex* echo;
     fftwf_complex* dec_signal;
     fftwf_complex* ft;
     fftwf_complex* best_ft;
     fftwf_complex* decoded_signal;
+    fftwf_complex* acceleration_phasors;
 
     fftwf_plan p;
     int echo_len;
@@ -62,6 +62,7 @@ int fgmf(
     ft = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * dec_signal_len);
     best_ft = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * dec_signal_len);
     decoded_signal = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * tx_len);
+    acceleration_phasors = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * n_accs * echo_len);
 
     p = fftwf_plan_dft_1d(dec_signal_len, dec_signal, ft, FFTW_FORWARD, FFT_PLAN_ID);
 
@@ -69,10 +70,16 @@ int fgmf(
     for (int ri = 0; ri < n_rg; ri++) {
         int drg = rgs[ri] / frequency_decimation;
 
+        // Calculate full times
         for (int ti = 0; ti < tx_len; ti++) {
             int full_index = il0_rx_window[ti] + rgs[ri];
             full_times[ti] = (double)full_index / full_sample_rate;
         }
+
+        // Calculate acceleration phasors
+        compute_acceleration_phasors(
+            acceleration_phasors, full_times, accelerations, n_accs, echo_len, wavelength, frequency_decimation
+        );
 
         // For each sub resolution
         for (int sri = 0; sri < sub_res_len; sri++) {
@@ -93,10 +100,10 @@ int fgmf(
             float best_real = 0.0f;
             float best_imag = 0.0f;
             for (int ai = 0; ai < n_accs; ai++) {
-                int phasor_i = 2 * ai * echo_len;
+                int phasor_i = ai * echo_len;
 
-                multiply_acc_phasors(dec_signal, echo, echo_len, acc_phasors, phasor_i, dec_rx_inds, drg);
-
+                // acc_phasor * echo
+                multiply_acc_phasors(dec_signal, echo, echo_len, acceleration_phasors, phasor_i, dec_rx_inds, drg);
                 // execute fft in and store result in out
                 fftwf_execute(p);
                 // Shift ft
@@ -163,24 +170,30 @@ int fgmf(
                     &phases[ind]
                 );
             } else {
-                phases[ind] = compute_phase(decoded_signal, full_times, tx_len, doppler_frequencies[ind]);
+                double complex sum = dtft_fractor_sum(doppler_frequencies[ind], decoded_signal, full_times, tx_len);
+                double real = creal(sum);
+                double imag = cimag(sum);
+                mf_response[ind] = (real * real) + (imag * imag);
+                phases[ind] = atan2(imag, real);
             }
 
             // Calculate correlation
             double tx_energy = compute_signal_energy(tx, tx_len, sub_res_len, sri, NULL);
             double rx_energy = compute_signal_energy(rx, tx_len, 1, rgs[ri], il1_rx_window);
-            correlation[ind] = compute_correlation(
-                decoded_signal, full_times, tx_len, doppler_frequencies[ind], tx_energy * rx_energy
-            );
+            if (tx_energy > 0 && rx_energy > 0) {
+                correlation[ind] = compute_correlation(
+                    decoded_signal, full_times, tx_len, doppler_frequencies[ind], tx_energy * rx_energy
+                );
+            }
         }
     }
 
-    // TODO: Noise estimation
-
     free(ft2);
+    free(full_times);
     fftwf_free(dec_signal);
     fftwf_free(decoded_signal);
     fftwf_free(ft);
+    fftwf_free(acceleration_phasors);
     fftwf_free(best_ft);
     fftwf_free(echo);
     fftwf_destroy_plan(p);

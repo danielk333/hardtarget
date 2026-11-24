@@ -138,20 +138,23 @@ void multiply_acc_phasors(
     fftwf_complex* in,
     fftwf_complex* echo,
     int echo_len,
-    float* acc_phasors,
+    const fftwf_complex* acc_phasors,
     int phasor_index,
     int* dec_rx_inds,
     int drg
 ) {
-    for (int tidx = 0; tidx < echo_len; tidx++) {
-        float rep = acc_phasors[phasor_index + 2 * tidx];
-        float imp = acc_phasors[phasor_index + 2 * tidx + 1];
+    const fftwf_complex* phasors = acc_phasors + phasor_index;
 
-        int out_index = dec_rx_inds[tidx] + drg;
+    for (int i = 0; i < echo_len; i++) {
+        const float er = echo[i][0];
+        const float ei = echo[i][1];
+        const float pr = phasors[i][0];
+        const float pi = phasors[i][1];
 
-        in[out_index][0] = echo[tidx][0] * rep - echo[tidx][1] * imp;
+        const int out = dec_rx_inds[i] + drg;
 
-        in[out_index][1] = echo[tidx][0] * imp + echo[tidx][1] * rep;
+        in[out][0] = er * pr - ei * pi;
+        in[out][1] = er * pi + ei * pr;
     }
 }
 
@@ -419,4 +422,46 @@ float compute_phase(const fftwf_complex* signal, const double* t, int length, do
     }
 
     return (float)atan2(sum_im, sum_re);
+}
+
+void compute_acceleration_phasor(
+    fftwf_complex* phasor,
+    const double* times,
+    double acceleration,
+    int length,
+    float wavelength,
+    int frequency_decimation
+) {
+    double phase_factor = -M_PI * acceleration / (double)wavelength;
+
+    for (int i = 0; i < length; i++) {
+        double block_time = 0.0;
+
+        for (int j = 0; j < frequency_decimation; j++) {
+            block_time += times[i * frequency_decimation + j];
+        }
+
+        block_time /= (double)frequency_decimation;
+
+        double phase = phase_factor * block_time * block_time;
+
+        phasor[i][0] = (float)cos(phase);
+        phasor[i][1] = (float)sin(phase);
+    }
+}
+
+void compute_acceleration_phasors(
+    fftwf_complex* phasors,
+    const double* times,
+    const double* accelerations,
+    int n_accs,
+    int length,
+    float wavelength,
+    int frequency_decimation
+) {
+    for (int ai = 0; ai < n_accs; ai++) {
+        compute_acceleration_phasor(
+            phasors + ai * length, times, accelerations[ai], length, wavelength, frequency_decimation
+        );
+    }
 }

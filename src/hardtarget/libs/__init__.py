@@ -32,39 +32,8 @@ def load_c_lib() -> ctypes.CDLL:
             nptype(np.complex64, 1),  # 3
             ctypes.c_int,  # 4
             ctypes.c_int,  # 5
-            nptype(np.complex64, 2),  # 6
+            nptype(np.float64, 1),  # 6
             ctypes.c_int,  # 7
-            nptype(np.float64, 1),  # 8
-            nptype(np.int32, 1),  # 9
-            ctypes.c_int,  # 10
-            ctypes.c_int,  # 11
-            ctypes.c_int,  # 12
-            ctypes.c_float,  # 13
-            nptype(np.float64, 1, w=True),  # 14
-            nptype(np.float64, 1, w=True),  # 15
-            nptype(np.float64, 1, w=True),  # 16
-            nptype(np.float64, 1, w=True),  # 17
-            nptype(np.float64, 1, w=True),  # 18
-            nptype(np.int32, 1),  # 19
-            nptype(np.int32, 1),  # 20
-            nptype(np.int32, 1),  # 21
-            ctypes.c_int,  # 22
-            nptype(np.float64, 1),  # 23
-            ctypes.c_int,  # 24
-            ctypes.c_float,  # 25
-            ctypes.c_int,  # 26
-            ctypes.c_int,  # 27
-        ]
-
-        clib.fdpt.restype = ctypes.c_int
-        clib.fdpt.argtypes = [
-            nptype(np.complex64, 1),  # 1
-            ctypes.c_int,  #  2
-            nptype(np.complex64, 1),  # 3
-            ctypes.c_int,  # 4
-            ctypes.c_int,  # 5
-            nptype(np.complex64, 2),  # 6
-            nptype(np.float64, 1),  # 8
             nptype(np.int32, 1),  # 8
             ctypes.c_int,  # 9
             ctypes.c_int,  # 10
@@ -79,12 +48,41 @@ def load_c_lib() -> ctypes.CDLL:
             nptype(np.int32, 1),  # 19
             nptype(np.int32, 1),  # 20
             ctypes.c_int,  # 21
-            ctypes.c_int,  # 22
-            nptype(np.float64, 1),  # 23,
-            ctypes.c_int,  # 24
-            ctypes.c_float,  # 25
+            nptype(np.float64, 1),  # 22
+            ctypes.c_int,  # 23
+            ctypes.c_float,  # 24
+            ctypes.c_int,  # 25
             ctypes.c_int,  # 26
-            ctypes.c_int,  # 27
+        ]
+
+        clib.fdpt.restype = ctypes.c_int
+        clib.fdpt.argtypes = [
+            nptype(np.complex64, 1),  # 1
+            ctypes.c_int,  #  2
+            nptype(np.complex64, 1),  # 3
+            ctypes.c_int,  # 4
+            ctypes.c_int,  # 5
+            nptype(np.float64, 1),  # 6
+            nptype(np.int32, 1),  # 7
+            ctypes.c_int,  # 8
+            ctypes.c_int,  # 9
+            ctypes.c_int,  # 10
+            ctypes.c_float,  # 11
+            nptype(np.float64, 1, w=True),  # 12
+            nptype(np.float64, 1, w=True),  # 13
+            nptype(np.float64, 1, w=True),  # 14
+            nptype(np.float64, 1, w=True),  # 15
+            nptype(np.float64, 1, w=True),  # 16
+            nptype(np.int32, 1),  # 17
+            nptype(np.int32, 1),  # 18
+            nptype(np.int32, 1),  # 19
+            ctypes.c_int,  # 20
+            ctypes.c_int,  # 21
+            nptype(np.float64, 1),  # 21,
+            ctypes.c_int,  # 23
+            ctypes.c_float,  # 24
+            ctypes.c_int,  # 25
+            ctypes.c_int,  # 26
         ]
 
         clib.xcorr_echo_search.restype = ctypes.c_int

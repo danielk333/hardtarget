@@ -44,7 +44,8 @@ def _process(exp: ExpDef, cfg: GMFCfgParams) -> GMFProcess:
 
 
 def test_tx_and_rx_window_matches(
-    experiment: ExpDef, frequency_decimation: int,
+    experiment: ExpDef,
+    frequency_decimation: int,
 ) -> None:
     # We can use the triangular filter here to easily test - it should have one sample on each side
     # and we can @pytest.mark.parametrize on frequency_decimation, tx windows, delays, sample
@@ -76,8 +77,11 @@ def test_default_range_limit_includes_last_complete_mu_window() -> None:
     )
     pro = _process(mu_exp, cfg).pro_params
 
-    # the MU code padding should sum to 28 because 
+    tx_samp_indexes = np.argwhere(pro.tx_stencil == True).flatten()
+
+    # the MU code padding should sum to 28 because
     # the causal delay is 1.1 output samples, so when we slide the template across one output sample
     # we will at some point spill over into sample 28. for example if we have 0.75 offset the
     # trailing power ends up in 26 + 1.1 + 0.75 = 27.85.
-    raise NotImplementedError()
+    assert np.sum(pro.tx_stencil) == 28, "Delay is not included"
+    assert (np.diff(tx_samp_indexes) == 1).all(), "Tx samples are not in sequence"

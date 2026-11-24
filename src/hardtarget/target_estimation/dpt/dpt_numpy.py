@@ -36,6 +36,8 @@ def fast_dpt_np(
         MFVariables from the analysis
     """
 
+    frequency_decimation = cfg_params.frequency_decimation
+
     size = (len(pro_params.ranges),)
     mf_responses, noise_power, doppler_frequencies, range_accelerations, phases, correlation = (
         default_mf_vars_items(size)
@@ -61,9 +63,12 @@ def fast_dpt_np(
             dpt2_spec = np.abs(fft.fftshift(fft.fft(dpt2)))
             dspec_peak = np.argmax(dpt2_spec)
 
-            dec_signal[pro_params.il0_dec_rx_window_indices + drg] = (
-                pro_params.acceleration_phasors[dspec_peak] * echo
-            )
+            block_times = full_times.reshape(-1, frequency_decimation).mean(axis=1)
+            acceleration_phasor = np.exp(
+                -1j * np.pi * pro_params.accelerations[dspec_peak] * block_times**2 / exp_def.wavelength
+            ).astype(np.complex64)
+
+            dec_signal[pro_params.il0_dec_rx_window_indices + drg] = acceleration_phasor * echo
 
             ft = fft.fftshift(fft.fft(dec_signal))
             ft2 = np.abs(ft) ** 2
@@ -88,9 +93,8 @@ def fast_dpt_np(
 
             if cfg_params.refine_acceleration:
                 pwr, f_est, a_est, phi_est = dtft_solve_with_acceleration(
-                    decoded_signal=pro_params.acceleration_phasors[dspec_peak] * echo,
-                    sample_rate=exp_def.sample_rate
-                    / (cfg_params.frequency_decimation * pro_params.decimation),
+                    decoded_signal=full_decoded_signal,
+                    sample_rate=full_sample_rate,
                     start_freq=pro_params.fft_frequencies[spec_peak],
                     # TODO: i think this accel is the wrong variable and the wrong units, verify
                     start_accel=pro_params.accelerations[dspec_peak],

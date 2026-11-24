@@ -1,6 +1,9 @@
 """Discrete Polynomial-phase Transform, or DPT type specifics"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+import numpy as np
+import numpy.typing as npt
 
 from hardtarget.target_estimation.types import ExtendedTargetEstimationProParams, TargetEstimationCfgParams
 
@@ -26,4 +29,5 @@ class DPTProParams(ExtendedTargetEstimationProParams):
     DPT specific process parameters
     """
 
+    inds_accelerations: npt.NDArray[np.int32] = field(default_factory=lambda: np.empty(2, dtype=np.int32))
     decimated_ipp_delay_parameter: int = 1

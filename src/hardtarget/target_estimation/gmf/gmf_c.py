@@ -50,28 +50,27 @@ def fast_gmf_c(
         rx,  # 3
         rx.size,  # 4
         cfg_params.range_gate_sub_resolution,  # 5
-        pro_params.fgmf_acceleration_phasors,  # 6
-        pro_params.fgmf_acceleration_phasors.shape[0],  # 7
-        pro_params.accelerations,  # 8
-        pro_params.rel_rgs,  # 9
-        pro_params.rel_rgs.size,  # 10
-        cfg_params.frequency_decimation,  # 11
-        pro_params.decimation,  # 12
-        exp_def.wavelength,  # 13
-        mf_responses,  # 14
-        doppler_frequencies,  # 15
-        range_accelerations,  # 16
-        phases,  # 17
-        correlation,  # 18
-        pro_params.il0_rx_window_indices,  # 19
-        pro_params.il1_rx_window_indices,  # 20
-        pro_params.il0_dec_rx_window_indices.astype("i4"),  # 21
-        pro_params.decimated_read_length,  # 22
-        pro_params.fft_frequencies,  # 23
-        len(pro_params.fft_frequencies),  # 24
-        exp_def.sample_rate,  # 25
-        cfg_params.refine_acceleration,  # 26
-        cfg_params.refine_doppler,  # 27
+        pro_params.accelerations,  # 6
+        pro_params.accelerations.shape[0],  # 7
+        pro_params.rel_rgs,  # 8
+        pro_params.rel_rgs.size,  # 9
+        cfg_params.frequency_decimation,  # 10
+        pro_params.decimation,  # 11
+        exp_def.wavelength,  # 12
+        mf_responses,  # 13
+        doppler_frequencies,  # 14
+        range_accelerations,  # 15
+        phases,  # 16
+        correlation,  # 17
+        pro_params.il0_rx_window_indices,  # 18
+        pro_params.il1_rx_window_indices,  # 19
+        pro_params.il0_dec_rx_window_indices.astype("i4"),  # 20
+        pro_params.decimated_read_length,  # 21
+        pro_params.fft_frequencies,  # 22
+        len(pro_params.fft_frequencies),  # 23
+        exp_def.sample_rate,  # 24
+        cfg_params.refine_acceleration,  # 25
+        cfg_params.refine_doppler,  # 26
     )
     assert error_code == 0, f"GMF C-function returned error {error_code}"
 

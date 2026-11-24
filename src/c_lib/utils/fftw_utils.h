@@ -36,7 +36,7 @@ void multiply_acc_phasors(
     fftwf_complex* in,
     fftwf_complex* echo,
     int echo_len,
-    float* acc_phasors,
+    const fftwf_complex* acc_phasors,
     int phasor_index,
     int* dec_rx_inds,
     int drg
@@ -74,3 +74,20 @@ float compute_correlation(
     double norm_product
 );
 float compute_phase(const fftwf_complex* signal, const double* t, int length, double doppler_freq);
+void compute_acceleration_phasor(
+    fftwf_complex* phasor,
+    const double* times,
+    double acceleration,
+    int length,
+    float wavelength,
+    int frequency_decimation
+);
+void compute_acceleration_phasors(
+    fftwf_complex* phasors,
+    const double* times,
+    const double* accelerations,
+    int n_accs,
+    int length,
+    float wavelength,
+    int frequency_decimation
+);

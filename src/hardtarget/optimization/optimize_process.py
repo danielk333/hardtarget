@@ -99,7 +99,9 @@ class OptimizeProcess(
                 range_accelerations=hf["OutArgs"][
                     f"{MFOutArgs.range_accelerations=}".split("=")[0].split(".")[1]  # type: ignore[misc]
                 ][cohind],
-                dc=hf["OutArgs"][f"{MFOutArgs.noise_power_grid=}".split("=")[0].split(".")[1]][cohind],  # type: ignore[misc]
+                noise_power=hf["OutArgs"][f"{MFOutArgs.noise_power_grid=}".split("=")[0].split(".")[1]][
+                    cohind
+                ],  # type: ignore[misc]
                 t=hf["OutArgs"][f"{MFOutArgs.t=}".split("=")[0].split(".")[1]][cohind],
             )
 
@@ -151,7 +153,7 @@ class OptimizeProcess(
             range_rates_opt=np.array([opt_start.range_rates], dtype=np.float64),
             range_accelerations_opt=np.array([opt_start.range_accelerations], dtype=np.float64),
             mf_opt_response=np.zeros((1,), dtype=np.float64),
-            dc=np.array([opt_start.dc]),
+            noise_power=np.array([opt_start.noise_power]),
             t=np.array([opt_start.t]),
         )
 
@@ -171,7 +173,7 @@ class OptimizeProcess(
                 range_rates_opt=np.asarray(range_rates_opt),
                 range_accelerations_opt=np.asarray(range_accelerations_opt),
                 mf_opt_response=np.asarray(mf_opt_response),
-                dc=np.asarray(opt_start.dc),
+                noise_power=np.asarray(opt_start.noise_power),
                 t=np.asarray(opt_start.t),
             )
 
@@ -185,7 +187,7 @@ class OptimizeProcess(
             range_rates_opt=np.stack([x.range_rates_opt for x in vars_list], axis=0),
             range_accelerations_opt=np.stack([x.range_accelerations_opt for x in vars_list], axis=0),
             mf_opt_response=np.stack([x.mf_opt_response for x in vars_list], axis=0),
-            dc=np.stack([x.dc for x in vars_list], axis=0),
+            noise_power=np.stack([x.noise_power for x in vars_list], axis=0),
             t=np.stack([x.t for x in vars_list], axis=0),
         )
 
@@ -215,7 +217,7 @@ class OptimizeProcess(
             range_rates_opt=all_vars.range_rates_opt,
             range_accelerations_opt=all_vars.range_accelerations_opt,
             mf_opt_response=all_vars.mf_opt_response,
-            dc=all_vars.dc,
+            noise_power=all_vars.noise_power,
             t=all_vars.t,
             epoch_us=int(self.data.epoch_bounds[0]),
         )
@@ -251,10 +253,10 @@ class OptimizeProcess(
                 # dims=[("num_cohints_per_file", "t")], #TODO
                 long_name="Generalized Matched Filter fine tuned peak output values",
             ),
-            f"{output.dc=}".split("=")[0].split(".")[1]: DataItem(
-                data=output.dc,
+            f"{output.noise_power=}".split("=")[0].split(".")[1]: DataItem(
+                data=output.noise_power,
                 # dims=[(str_dims_num_cohints_per_file, str_t), (str_ranges, "r")],
-                long_name="Range dependant noise floor (0-frequency gmf output)",
+                long_name="Range dependant noise power",
             ),
             f"{output.epoch_us=}".split("=")[0].split(".")[1]: DataItem(
                 data=output.epoch_us,
