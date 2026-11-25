@@ -123,7 +123,7 @@ def plot_detections(
     min_acc = cfg.min_acceleration
     max_acc = cfg.max_acceleration
 
-    nf_vec = np.nanmedian(out_data.noise_estimate_grid, axis=0)
+    nf_vec = np.nanmedian(out_data.noise_power_grid, axis=0)
     nf_vec = nf_vec.reshape((1, nf_vec.size))
 
     snr = out_data.snr_grid

@@ -216,7 +216,7 @@ def get_reciver_chain(model: ReceiverChainModel | str) -> DigitalReceiverChain:
             raise ValueError("Delay compensation for a FIR file requires symmetric taps")
 
         def causal_model(x: npt.NDArray[np.complexfloating]) -> npt.NDArray[np.complexfloating]:
-            return sc_signal.lfilter(taps, [1.0], x)[::decimation]
+            return sc_signal.lfilter(taps, [1.0], x)[::decimation]  # type: ignore[attr-defined]
 
         filt = DigitalReceiverChain(
             causal_model=causal_model, delay=(taps.size - 1) / (2 * decimation), decimation=decimation

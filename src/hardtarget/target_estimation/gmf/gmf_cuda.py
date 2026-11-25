@@ -61,8 +61,8 @@ def fast_gmf_cuda(
         tx.size,  # 2
         rx,  # 3
         rx.size,  # 4
-        pro_params.fgmf_acceleration_phasors,  # 5
-        pro_params.fgmf_acceleration_phasors.shape[0],  # 6
+        pro_params.accelerations,  # 5
+        pro_params.accelerations.size,  # 6
         pro_params.rel_rgs,  # 7
         pro_params.rel_rgs.size,  # 8
         cfg_params.frequency_decimation,  # 9
@@ -75,7 +75,6 @@ def fast_gmf_cuda(
         pro_params.decimated_read_length,  # 16
         gpu_id,  # 17
     )
-    range_accelerations[:] = pro_params.inds_accelerations[range_accelerations]
 
     if error_code != 0:
         raise RuntimeError(f"GMF CUDA-function returned error {error_code}")

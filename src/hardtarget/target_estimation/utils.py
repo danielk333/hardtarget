@@ -96,7 +96,7 @@ def estimate_range_dependant_noise(
     Returns:
         Range dependant noise power.
     """
-    window_size = window_size if window_size < rx.shape[0] else rx.shape[0]
+    window_size = min(rx.shape[0], window_size)
     windows = list(sliding_window_view(np.arange(rx.shape[0]), window_shape=window_size))
 
     if object_start is not None:

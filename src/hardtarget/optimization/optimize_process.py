@@ -99,9 +99,9 @@ class OptimizeProcess(
                 range_accelerations=hf["OutArgs"][
                     f"{MFOutArgs.range_accelerations=}".split("=")[0].split(".")[1]  # type: ignore[misc]
                 ][cohind],
-                noise_power=hf["OutArgs"][f"{MFOutArgs.noise_power_grid=}".split("=")[0].split(".")[1]][
+                noise_power=hf["OutArgs"][f"{MFOutArgs.noise_power_grid=}".split("=")[0].split(".")[1]][  # type: ignore[misc]
                     cohind
-                ],  # type: ignore[misc]
+                ],
                 t=hf["OutArgs"][f"{MFOutArgs.t=}".split("=")[0].split(".")[1]][cohind],
             )
 
