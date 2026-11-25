@@ -109,7 +109,7 @@ class GMFProcess(TargetEstimationProcess[GMFCfgParams, GMFProParams]):
         tx_pwr = np.sum(np.abs(tx) ** 2.0, axis=0)
         tx_amp = np.sqrt(tx_pwr)
 
-        if np.any(tx_amp > self.cfg_params.tx_amp_limit):
+        if np.any(tx_amp > (self.cfg_params.tx_amp_limit / np.sqrt(self.pro_params.decimation))):
             kwargs = {}
             if self.pro_params.implementation == Impl.cuda:
                 kwargs["gpu_id"] = 1 % self.cfg_params.node_gpus  # TODO:1 should be job.idx

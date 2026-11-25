@@ -99,7 +99,7 @@ class DPTProcess(TargetEstimationProcess[DPTCfgParams, DPTProParams]):
         tx_pwr = np.sum(np.abs(tx) ** 2.0, axis=0)
         tx_amp = np.sqrt(tx_pwr)
 
-        if np.any(tx_amp > self.cfg_params.tx_amp_limit):
+        if np.any(tx_amp > (self.cfg_params.tx_amp_limit / np.sqrt(self.pro_params.decimation))):
             # NOTE: scale transmit waveform to unity power we are doing this per TX signal if there is sub-resolution,
             # it is assumed shape is (N, sub-resolution) but since tx_amp can be zero we need to prevent blowup
             np.divide(tx, tx_amp, out=tx, where=tx_amp > 0)

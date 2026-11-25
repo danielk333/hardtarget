@@ -153,7 +153,9 @@ def fast_gmf_np(
     noise_power = estimate_range_dependant_noise(
         rx=rx.reshape(-1, cfg_params.n_ipp),
         tx_len=int(tx.shape[0] / cfg_params.n_ipp),
-        tx_pulse_len=int((exp_def.t_tx_end_usec - exp_def.t_tx_start_usec) / exp_def.t_samp_usec),
+        tx_pulse_len=int(
+            (exp_def.t_tx_end_usec - exp_def.t_tx_start_usec) / (exp_def.t_samp_usec * pro_params.decimation)
+        ),
         object_start=object_start,
         window_size=int(tx.shape[0] * cfg_params.noise_window_scale),
     )

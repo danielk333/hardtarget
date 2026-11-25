@@ -54,10 +54,10 @@ def default_trajectory_function(t: npt.NDArray) -> tuple[npt.NDArray, npt.NDArra
 def simulate_h5(
     output_dir: Path,
     exp_def: ExpDef,
-    start_time: dt.datetime | int,
-    end_time: dt.datetime | int,
-    target_start_time: dt.datetime | int | None = None,
-    target_end_time: dt.datetime | int | None = None,
+    start_time: dt.datetime | float,
+    end_time: dt.datetime | float,
+    target_start_time: dt.datetime | float | None = None,
+    target_end_time: dt.datetime | float | None = None,
     target_relative_time: bool = False,
     trajectory_function: TrajectoryFunction = default_trajectory_function,
     beam: Array | None = None,
@@ -71,10 +71,10 @@ def simulate_h5(
     Args:
         output_dir: Output directory.
         exp_def: Experiment definition.
-        start_time: Start time of measurement, either in datetime or usec.
-        end_time: End time of measurement, either in datetime or usec.
-        target_start_time (optional): Start time of object in the measurement, either in datetime or usec.
-        target_end_time (optional): End time of object in the measurement, either in datetime or usec.
+        start_time: Start time of measurement, either in datetime or sec.
+        end_time: End time of measurement, either in datetime or sec.
+        target_start_time (optional): Start time of object in the measurement, either in datetime or sec.
+        target_end_time (optional): End time of object in the measurement, either in datetime or sec.
         target_relative_time (optional): If the target times are relative to the start time.
         trajectory_function (optional): Function modeling the trajectory of a object over time.
         beam (optional): Beam of the radar stations. Only optional if no object is present.
@@ -86,22 +86,22 @@ def simulate_h5(
     # Extract timepoints
 
     if isinstance(target_start_time, dt.datetime) and isinstance(target_end_time, dt.datetime):
-        target_start_us = target_start_time.timestamp() * 1e6
-        target_end_us = target_end_time.timestamp() * 1e6
-    elif isinstance(target_start_time, int) and isinstance(target_end_time, int):
-        target_start_us = target_start_time
-        target_end_us = target_end_time
+        target_start_us = round(target_start_time.timestamp() * 1e6)
+        target_end_us = round(target_end_time.timestamp() * 1e6)
+    elif isinstance(target_start_time, float) and isinstance(target_end_time, float):
+        target_start_us = round(target_start_time * 1e6)
+        target_end_us = round(target_end_time * 1e6)
     else:
         raise TypeError("Target start and end time should be in the same format")
 
     if isinstance(start_time, dt.datetime) and isinstance(end_time, dt.datetime):
-        start_time_us = start_time.timestamp() * 1e6
-        end_time_us = end_time.timestamp() * 1e6
-    elif isinstance(start_time, int) and isinstance(end_time, int):
-        start_time_us = start_time
-        end_time_us = end_time
-        start_time = dt.datetime.fromtimestamp(start_time * 1e-6, tz=dt.timezone.utc)
-        end_time = dt.datetime.fromtimestamp(end_time * 1e-6, tz=dt.timezone.utc)
+        start_time_us = round(start_time.timestamp() * 1e6)
+        end_time_us = round(end_time.timestamp() * 1e6)
+    elif isinstance(start_time, float) and isinstance(end_time, float):
+        start_time_us = round(start_time * 1e6)
+        end_time_us = round(end_time * 1e6)
+        start_time = dt.datetime.fromtimestamp(start_time, tz=dt.timezone.utc)
+        end_time = dt.datetime.fromtimestamp(end_time, tz=dt.timezone.utc)
     else:
         raise TypeError("Measurement start and end time should be in the same format")
 
@@ -129,12 +129,16 @@ def simulate_h5(
     # Generate stream of data
     ipp_data = np.zeros((len(exp_def.rx_channels), n_ipps, rx_samps), dtype=np.complex64)
     for i in range(n_ipps):
+        if exp_def.code.ndim > 1:
+            code = exp_def.code[i % exp_def.code.shape[0]]
+        else:
+            code = exp_def.code
         # Generate tx wave
         tx_wave = waveform_generator(
             n_tx_samps=tx_end_samp - tx_start_samp,
             sample_rate=exp_def.sample_rate,
             baud_length_sec=exp_def.baud_length_usec * 1e-6,
-            code=exp_def.code,
+            code=code,
             dtype=np.complex64,
         )
 
