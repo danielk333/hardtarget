@@ -86,8 +86,8 @@ def _recording(
     tx_offset_hz: float = 0.0,
     tx_delay_samples: float = 0.0,
     compensate_receiver_delay: bool = True,
-) -> tuple[npt.NDArray, npt.NDArray]:
-    """Independent ADC signal sampling"""
+) -> tuple[npt.NDArray, npt.NDArray, npt.NDArray]:
+    """Sample and filter the TX and echo, returning TX, RX, and their sum."""
 
     receiver = get_reciver_chain(exp.fir_filter)
 
@@ -116,7 +116,7 @@ def _recording(
     filter_signal = receiver.model if compensate_receiver_delay else receiver.causal_model
     recorded_tx = filter_signal(tx_input)
     recorded_rx = filter_signal(rx_input)
-    return recorded_tx, recorded_tx + recorded_rx
+    return recorded_tx, recorded_rx, recorded_tx + recorded_rx
 
 
 def _config(exp: ExpDef, delay_samples: float) -> GMFCfgParams:
@@ -158,7 +158,7 @@ def _estimate(process: GMFProcess, first_sample: int = 0) -> tuple[float, float,
 
 def test_file_offset_preserves_integration_timestamps_and_bounds() -> None:
     exp = _experiment()
-    _, recorded = _recording(exp, PROPAGATION_SAMPLES, n_ipp=2)
+    _, _, recorded = _recording(exp, PROPAGATION_SAMPLES, n_ipp=2)
     samp_offset = 3
     # The file has room for three IPPs by size, but only two complete IPPs
     # after skipping the extra samples at the beginning.
@@ -189,10 +189,10 @@ def _gaussian_recovery(implementation: Impl, modeled_tx: bool, amplitude: float,
         refine_doppler=False,
         num_cohints_per_file=NOISE_IPPS,
     )
-    tx, unit_recorded = _recording(exp, PROPAGATION_SAMPLES, n_ipp=NOISE_IPPS)
+    tx, unit_echo, _ = _recording(exp, PROPAGATION_SAMPLES, n_ipp=NOISE_IPPS)
     rng = np.random.default_rng(20240704)
     noise = sigma * (rng.standard_normal(tx.size) + 1j * rng.standard_normal(tx.size))
-    recorded = tx + amplitude * (unit_recorded - tx) + noise
+    recorded = tx + amplitude * unit_echo + noise
     # noise only in the RX channel, we assume no noise in the observed TX
     for ipp in range(NOISE_IPPS):
         first = ipp * exp.ipp_samps + TX_START_SAMPLES
@@ -235,15 +235,14 @@ def test_noiseless_normalized_cross_correlation(
         frequency_decimation=5,
     )
     # Exact FFT bin with appreciable phase rotation across a five-sample block.
-    _, recorded = _recording(exp, PROPAGATION_SAMPLES, doppler_hz=20_000)
+    tx, rx, _ = _recording(exp, PROPAGATION_SAMPLES, doppler_hz=20_000)
     pulse_samples = CODE.size * SAMPLES_PER_BAUD
     echo_start = TX_START_SAMPLES + PROPAGATION_SAMPLES
 
     # if the sample amplitudes are different, we modulate the RX code in amplitude
     # which will affect the correlation, otherwise this is just * by amplitude
-    recorded[echo_start : echo_start + pulse_samples] *= amplitude * np.tile(
-        sample_amplitudes, pulse_samples // 2
-    )
+    rx[echo_start : echo_start + pulse_samples] *= amplitude * np.tile(sample_amplitudes, pulse_samples // 2)
+    recorded = tx + rx
 
     process = _process(implementation, exp, cfg, recorded)
     process.data.pointing = lambda sample: SimpleNamespace(azimuth=0.0, elevation=90.0)
@@ -329,8 +328,7 @@ def test_input_power_with_fractional_filtered_template(
     n_ipp = 2
     amplitude = 1.7
     delay = PROPAGATION_SAMPLES + 1 / 3
-    tx, unit_recording = _recording(exp, delay, n_ipp=n_ipp)
-    unit_echo = unit_recording - tx
+    tx, unit_echo, _ = _recording(exp, delay, n_ipp=n_ipp)
     recorded = tx + amplitude * unit_echo
     cfg = config_type(
         n_ipp=n_ipp,
@@ -366,7 +364,7 @@ def test_single_ipp_parameter_recovery(
     doppler_hz = -2 * radial_velocity_m_s / exp.wavelength
 
     cfg = _config(exp, PROPAGATION_SAMPLES).copy(tx_signal_model=modeled_tx)
-    _, recorded = _recording(exp, PROPAGATION_SAMPLES, doppler_hz)
+    _, _, recorded = _recording(exp, PROPAGATION_SAMPLES, doppler_hz)
     process = _process(implementation, exp, cfg, recorded)
 
     range_m, frequency_hz, phase_rad = _estimate(process)
@@ -391,12 +389,11 @@ def test_acceleration_correction_uses_each_range_gates_rx_times(refine_doppler: 
     doppler_hz = 2500.0  # An exact FFT bin for this integration length.
     # Create an extreme chirp so an incorrect time origin would shifts the coarse peak
     acceleration = 6e7
-    tx, recorded = _recording(exp, PROPAGATION_SAMPLES, phase_rad=0, n_ipp=n_ipp)
-    times = np.arange(recorded.size) / exp.sample_rate
+    tx, rx, _ = _recording(exp, PROPAGATION_SAMPLES, phase_rad=0, n_ipp=n_ipp)
+    times = np.arange(rx.size) / exp.sample_rate
     phase = ECHO_PHASE_RAD + 2 * np.pi * doppler_hz * times + np.pi * acceleration * times**2 / exp.wavelength
 
-    # hack to add in the acceleration
-    recording = tx + (recorded - tx) * np.exp(1j * phase)
+    recording = tx + rx * np.exp(1j * phase)
 
     cfg = _config(exp, PROPAGATION_SAMPLES).copy(
         n_ipp=n_ipp,
@@ -469,7 +466,7 @@ def test_observed_tx_frequency_and_phase_cancel(implementation: Impl, tx_phase_r
     doppler_hz = -2 * (-200.0) / exp.wavelength
     tx_offset_hz = 80.0
     cfg = _config(exp, PROPAGATION_SAMPLES)
-    _, recorded = _recording(
+    _, _, recorded = _recording(
         exp, PROPAGATION_SAMPLES, doppler_hz, tx_phase_rad=tx_phase_rad, tx_offset_hz=tx_offset_hz
     )
     process = _process(implementation, exp, cfg, recorded)
@@ -486,12 +483,13 @@ def test_remove_tx_monitor_phase_ramp() -> None:
     doppler_hz = -2 * (-200.0) / exp.wavelength
     monitor_frequencies_hz = (80.0, -130.0)
     n_ipp = len(monitor_frequencies_hz)
-    _, recorded = _recording(exp, PROPAGATION_SAMPLES, doppler_hz, n_ipp=n_ipp)
+    tx, rx, _ = _recording(exp, PROPAGATION_SAMPLES, doppler_hz, n_ipp=n_ipp)
     pulse_samples = CODE.size * SAMPLES_PER_BAUD
     pulse_times = np.arange(pulse_samples) / exp.sample_rate
     for ipp, frequency in enumerate(monitor_frequencies_hz):
         first = ipp * exp.ipp_samps + TX_START_SAMPLES
-        recorded[first : first + pulse_samples] *= np.exp(2j * np.pi * frequency * pulse_times)
+        tx[first : first + pulse_samples] *= np.exp(2j * np.pi * frequency * pulse_times)
+    recorded = tx + rx
 
     cfg = _config(exp, PROPAGATION_SAMPLES).copy(n_ipp=n_ipp, remove_tx_phase_ramp=True)
     range_m, frequency_hz, phase_rad = _estimate(_process(Impl.numpy, exp, cfg, recorded))
@@ -511,7 +509,9 @@ def test_tx_extraction_or_generation(modeled_tx: bool, receiver_model: ReceiverC
     # The observed tx must preserve the recorded complex reference, including its carrier offset and phase
     tx_phase_rad = 0.0 if modeled_tx else 2.3
     tx_offset_hz = 0.0 if modeled_tx else 80.0
-    tx, recorded = _recording(exp, PROPAGATION_SAMPLES, tx_phase_rad=tx_phase_rad, tx_offset_hz=tx_offset_hz)
+    tx, _, recorded = _recording(
+        exp, PROPAGATION_SAMPLES, tx_phase_rad=tx_phase_rad, tx_offset_hz=tx_offset_hz
+    )
     process = _process(Impl.numpy, exp, cfg, recorded)
     extracted = process.get_data(0, process.pro_params.read_length)
     padding = int(np.ceil(get_reciver_chain(receiver_model).delay))
@@ -559,7 +559,7 @@ def test_configured_tx_delay_recovers_propagation_range(
         tx_signal_model=modeled_tx,
         range_gate_sub_resolution=3,
     )
-    recorded_tx, recorded = _recording(
+    recorded_tx, _, recorded = _recording(
         exp,
         PROPAGATION_SAMPLES,
         n_ipp=4,
@@ -633,7 +633,7 @@ def test_receive_only_mu_recovers_range_at_rx_start() -> None:
 def test_default_range_limit_includes_last_complete_echo(modeled_tx: bool) -> None:
     exp = _experiment()
     delay = IPP_SAMPLES - TX_START_SAMPLES - CODE.size * SAMPLES_PER_BAUD
-    _, recorded = _recording(exp, delay, n_ipp=2)
+    _, _, recorded = _recording(exp, delay, n_ipp=2)
     # TODO: we should probably allow partial echoes in the future, then this test needs to change
     cfg = _config(exp, delay).copy(
         n_ipp=2,
@@ -664,7 +664,7 @@ def test_pulse_phase_reversal_cancels(implementation: Impl, modeled_tx: bool, n_
     # every pulse coherently, rather than interpreting them as doppler/phase shifts
     exp = _experiment()
     cfg = _config(exp, PROPAGATION_SAMPLES).copy(n_ipp=n_ipp, tx_signal_model=modeled_tx)
-    _, recorded = _recording(exp, PROPAGATION_SAMPLES, n_ipp=n_ipp)
+    _, _, recorded = _recording(exp, PROPAGATION_SAMPLES, n_ipp=n_ipp)
     process = _process(implementation, exp, cfg, recorded)
     out = process.analyse_ipps(0)
     peak = np.argmax(out.mf_responses)
@@ -715,7 +715,7 @@ def test_receiver_delay_range_recovery(
     delay_samples = PROPAGATION_SAMPLES + fractional_delay
     # Stationary echo: no doppler or migration ambiguity.
     cfg = _config(exp, delay_samples).copy(tx_signal_model=modeled_tx, range_gate_sub_resolution=3)
-    _, recorded = _recording(exp, delay_samples)
+    _, _, recorded = _recording(exp, delay_samples)
     process = _process(implementation, exp, cfg, recorded)
     range_m, _, _ = _estimate(process)
     expected_range_m = delay_samples * c / exp.sample_rate
@@ -758,7 +758,7 @@ def test_read_origin_stepped_gates_and_ipp_gaps(
         max_range_gate=PROPAGATION_SAMPLES + search_steps * range_step + 1,
     )
     first_sample = exp.ipp_samps
-    _, recorded = _recording(exp, PROPAGATION_SAMPLES, doppler_hz, n_ipp=n_ipp + 2)
+    _, _, recorded = _recording(exp, PROPAGATION_SAMPLES, doppler_hz, n_ipp=n_ipp + 2)
     process = _process(implementation, exp, cfg, np.pad(recorded, (read_offset, 0)))
     range_m, frequency_hz, phase_rad = _estimate(process, first_sample)
     expected_phase = ECHO_PHASE_RAD + 2 * np.pi * doppler_hz * first_sample / exp.sample_rate
