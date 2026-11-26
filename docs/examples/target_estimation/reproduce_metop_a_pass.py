@@ -8,8 +8,10 @@ First download the high precision orbit file:
 
 Recreate the analysis from Nygren et al. (2012) and Markkanen et al. (2013)
 using `hardtarget`. The default reproduces the 16:20 track. With the archive
-directory and the SP3 file, use `--track all` to include the 08:02 and 09:42
+directory, use `--track all` to include the 08:02 and 09:42
 tracks, or `--track 0802` or `--track 0942` to select one of them.
+Pass the SP3 file with `--orbit` and the TLAN and FIR directory with
+`--metadata`
 """
 
 from __future__ import annotations
@@ -196,13 +198,16 @@ def read_tlan_frequency(tlan: str) -> float:
 
 
 def load_experiment(radar: radardef.EiscatUHF, path: Path, metadata: Path) -> ExpDef:
-    """Use the timing and code in the archived TLAN and FIR metadata
-    """
+    """Use the timing and code in the archived TLAN and FIR metadata."""
     # TODO: this should probably be moved into hardtarget or radardef!
     reader = radar.load_data(path)
     if reader is None:
         raise ValueError(f"Could not load experiment metadata from {path}")
+    return experiment_from_archive_metadata(reader.exp_def, metadata)
 
+
+def experiment_from_archive_metadata(exp_def: ExpDef, metadata: Path) -> ExpDef:
+    """Read the archived leo_sat 1.0u pulse code, FIR and transmit frequency."""
     # I think its the same code as the other leo experiments?
     tlan = (metadata / "leo-u.tlan").read_text()
     subcycles = tlan.split("%% SUBCYCLE ")[1:]
@@ -211,7 +216,7 @@ def load_experiment(radar: radardef.EiscatUHF, path: Path, metadata: Path) -> Ex
         for cycle in subcycles
     ]
     code = np.asarray(codes)
-    return reader.exp_def.copy(
+    return exp_def.copy(
         t_samp_usec=1,
         baud_length_usec=60,
         code=code,
@@ -454,11 +459,12 @@ def report_pass(
     beam: BeamPass,
     min_snr: float,
     wavelength: float,
-    output: Path,
+    output: Path | None,
     radar: radardef.EiscatUHF,
-    orbit: Legendre8 | None,
+    orbit: Legendre8,
+    show: bool = False,
 ) -> None:
-    """Plot Doppler and joint-fit residuals and save the single-pulse estimates."""
+    """Report fit and orbit residuals, with optional figures and CSV export."""
     time_label = "Seconds from Table 1 beam-pass start" if beam.published else "Seconds from beam reference"
     t = rows["velocity_time_s"]
     tr = rows["range_time_s"]
@@ -492,6 +498,52 @@ def report_pass(
     r_joint = joint_fit.range(tr)
     rows.update(velocity_mps=v, velocity_sigma_mps=sv, fit_velocity_mps=v_joint, fit_range_m=r_joint)
 
+    high = good & (rows["snr"] >= 0.5 * np.max(rows["snr"][good]))
+    print(f"  peak SNR {np.max(rows['snr'][good]):.0f}, {good.sum()} above SNR cut")
+    print(f"  velocity-only fit at reference epoch: {velocity_fit[0]:.4f} m/s")
+    if beam.published:
+        fit_range, fit_velocity, _, _ = joint_fit.parameters
+        print(
+            f"  joint fit minus Table 1: {fit_range - beam.range_km * 1000:+.3f} m, "
+            f"{fit_velocity - beam.velocity:+.4f} m/s"
+        )
+    print(
+        f"  formal joint sigma: {np.sqrt(joint_fit.parameter_covariance[1, 1]) * 1000:.2f} mm/s at reference epoch"
+    )
+    print(
+        f"  GMF velocity scatter about the joint fit (top 3 dB, {high.sum()} IPPs): "
+        f"{np.std((v - v_joint)[high]):.4f} m/s"
+    )
+
+    def separation(epochs: np.ndarray) -> np.ndarray:
+        return np.linalg.norm(orbit.get_state(epochs)[:3] - radar.ecef[:, None], axis=0)
+
+    # Use the transmission epoch of the pulse midpoint. Match the
+    # velocity timestamp convention used by the trajectory fit.
+    transmission = beam.start_epoch_s + (t - gmf_range / c)
+    bounce = transmission + solve_light_time(transmission, separation, transmission=True)
+    state = orbit.get_state(bounce)
+    offset = state[:3] - radar.ecef[:, None]
+    orbit_gmf_range = np.linalg.norm(offset, axis=0)
+    orbit_v = np.sum(offset * state[3:], axis=0) / orbit_gmf_range
+    orbit_r = np.full(tr.size, np.nan)
+    orbit_r[ranging] = separation(beam.start_epoch_s + tr[ranging])
+    rows.update(orbit_range_m=orbit_r, orbit_velocity_mps=orbit_v)
+    gmf_range_residual = gmf_range - orbit_gmf_range
+    phase_range_residual = r - orbit_r
+    velocity_residual = v - orbit_v
+    print(
+        f"  median GMF minus POD at high SNR {np.median(gmf_range_residual[high]):+.2f} m, "
+        f"{np.median(velocity_residual[high]):+.3f} m/s"
+    )
+    print(
+        f"  median phase-transition range minus POD at high SNR "
+        f"{np.nanmedian(phase_range_residual[high]):+.2f} m"
+    )
+
+    if output is None and not show:
+        return
+
     fig, axes = plt.subplots(5, 1, sharex=True, figsize=(10, 12), layout="constrained")
     fig.suptitle(f"Metop-A beam pass {number} | 2010-12-01 {beam.start} UTC")
     axes[0].semilogy(t, np.where(rows["snr"] > 0, rows["snr"], np.nan), ".", ms=3)
@@ -524,77 +576,40 @@ def report_pass(
     fit_sigma = np.sqrt(np.einsum("ij,jk,ik->i", v_model, velocity_covariance, v_model))
     axes[4].plot(t[good], 1e3 * fit_sigma[good], label="Velocity-only fit")
     axes[4].set(ylabel="Fit sigma (mm/s)", xlabel=time_label)
-    high = good & (rows["snr"] >= 0.5 * np.max(rows["snr"][good]))
-    print(f"  peak SNR {np.max(rows['snr'][good]):.0f}, {good.sum()} above SNR cut")
-    print(f"  velocity-only fit at reference epoch: {velocity_fit[0]:.4f} m/s")
-    if beam.published:
-        fit_range, fit_velocity, _, _ = joint_fit.parameters
-        print(
-            f"  joint fit minus Table 1: {fit_range - beam.range_km * 1000:+.3f} m, "
-            f"{fit_velocity - beam.velocity:+.4f} m/s"
-        )
-    print(
-        f"  formal joint sigma: {np.sqrt(joint_fit.parameter_covariance[1, 1]) * 1000:.2f} mm/s at reference epoch"
-    )
-    print(
-        f"  GMF velocity scatter about the joint fit (top 3 dB, {high.sum()} IPPs): "
-        f"{np.std((v - v_joint)[high]):.4f} m/s"
-    )
 
-    if orbit is not None:
+    fig_orbit, orbit_axes = plt.subplots(2, 1, sharex=True, figsize=(10, 6), layout="constrained")
+    fig_orbit.suptitle(f"Metop-A beam pass {number} | radar minus UCAR precise orbit")
+    orbit_axes[0].plot(tr[ranging], phase_range_residual[ranging], ".", label="Phase transitions")
+    orbit_axes[0].plot(t[good], gmf_range_residual[good], ".", label="GMF")
+    orbit_axes[1].plot(t[good], velocity_residual[good], ".", label="GMF")
+    orbit_axes[0].set_ylabel("Range residual (m)")
+    orbit_axes[1].set(xlabel=time_label, ylabel="Velocity residual (m/s)")
+    for axis in orbit_axes:
+        axis.legend()
 
-        def separation(epochs: np.ndarray) -> np.ndarray:
-            return np.linalg.norm(orbit.get_state(epochs)[:3] - radar.ecef[:, None], axis=0)
-
-        # Use the transmission epoch of the pulse midpoint. Match the
-        # velocity timestamp convention used by the trajectory fit.
-        transmission = beam.start_epoch_s + (t - gmf_range / c)
-        bounce = transmission + solve_light_time(transmission, separation, transmission=True)
-        state = orbit.get_state(bounce)
-        offset = state[:3] - radar.ecef[:, None]
-        orbit_gmf_range = np.linalg.norm(offset, axis=0)
-        orbit_v = np.sum(offset * state[3:], axis=0) / orbit_gmf_range
-        orbit_r = np.full(tr.size, np.nan)
-        orbit_r[ranging] = separation(beam.start_epoch_s + tr[ranging])
-        rows.update(orbit_range_m=orbit_r, orbit_velocity_mps=orbit_v)
-        gmf_range_residual = gmf_range - orbit_gmf_range
-        phase_range_residual = r - orbit_r
-        velocity_residual = v - orbit_v
-        print(
-            f"  median GMF minus POD at high SNR {np.median(gmf_range_residual[high]):+.2f} m, "
-            f"{np.median(velocity_residual[high]):+.3f} m/s"
-        )
-        print(
-            f"  median phase-transition range minus POD at high SNR "
-            f"{np.nanmedian(phase_range_residual[high]):+.2f} m"
-        )
-
-        fig_orbit, orbit_axes = plt.subplots(2, 1, sharex=True, figsize=(10, 6), layout="constrained")
-        fig_orbit.suptitle(f"Metop-A beam pass {number} | radar minus UCAR precise orbit")
-        orbit_axes[0].plot(tr[ranging], phase_range_residual[ranging], ".", label="Phase transitions")
-        orbit_axes[0].plot(t[good], gmf_range_residual[good], ".", label="GMF")
-        orbit_axes[1].plot(t[good], velocity_residual[good], ".", label="GMF")
-        orbit_axes[0].set_ylabel("Range residual (m)")
-        orbit_axes[1].set(xlabel=time_label, ylabel="Velocity residual (m/s)")
-        for axis in orbit_axes:
-            axis.legend()
+    if output is not None:
+        output.mkdir(parents=True, exist_ok=True)
         fig_orbit.savefig(output / f"beam_{number:02d}_orbit.png", dpi=150)
-
-    fig.savefig(output / f"beam_{number:02d}_fits.png", dpi=150)
-    np.savetxt(
-        output / f"beam_{number:02d}.csv",
-        np.column_stack(list(rows.values())),
-        delimiter=",",
-        header=",".join(rows),
-        comments="",
-    )
+        fig.savefig(output / f"beam_{number:02d}_fits.png", dpi=150)
+        np.savetxt(
+            output / f"beam_{number:02d}.csv",
+            np.column_stack(list(rows.values())),
+            delimiter=",",
+            header=",".join(rows),
+            comments="",
+        )
+    if not show:
+        plt.close(fig)
+        plt.close(fig_orbit)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path, help="Extracted leo_sat archive directory or a track's HDF5 file")
-    parser.add_argument("--metadata", type=Path, help="Directory containing leo-u.tlan and b500d15.fir")
-    parser.add_argument("--orbit", type=Path, help="Metop-A SP3 from the UCAR downloader")
+    parser.add_argument(
+        "--metadata", type=Path, required=True, help="Directory containing leo-u.tlan and b500d15.fir"
+    )
+    parser.add_argument("--orbit", type=Path, required=True, help="Metop-A SP3 from the UCAR downloader")
     parser.add_argument(
         "--track",
         choices=(*TRACK_FILES, "all"),
@@ -615,20 +630,19 @@ def main() -> None:
     )
     parser.add_argument("--min-snr", type=float, default=2.0, help="Minimum linear pulse SNR for the fits")
     parser.add_argument("--tx-delay", type=float, default=3.0, help="TX extraction offset in samples")
-    parser.add_argument("--output-dir", type=Path, default=Path("metop_a_reproduction"))
+    parser.add_argument("--output-dir", help="Save figures and CSVs here. Leave empty to skip saving.")
     parser.add_argument("--show", action="store_true")
     args = parser.parse_args()
     if args.duration <= 0 or args.min_snr <= 0:
         parser.error("--duration and --min-snr must be positive")
 
-    archive_dir = args.data if args.data.is_dir() else args.data.parent
     if args.data.is_dir():
         tracks = list(TRACK_FILES) if args.track == "all" else [args.track or PUBLISHED_TRACK]
         paths = {}
         for track in tracks:
-            candidates = sorted(archive_dir.glob(FILE_GLOB.format(file_time=TRACK_FILES[track])))
+            candidates = sorted(args.data.glob(FILE_GLOB.format(file_time=TRACK_FILES[track])))
             if len(candidates) != 1:
-                parser.error(f"Expected one HDF5 for track {track} in {archive_dir}, found {len(candidates)}")
+                parser.error(f"Expected one HDF5 for track {track} in {args.data}, found {len(candidates)}")
             paths[track] = candidates[0]
     else:
         if args.track == "all":
@@ -645,42 +659,30 @@ def main() -> None:
             parser.error(f"The HDF5 filename is for track {file_track}, not {args.track}")
         paths = {args.track or file_track or PUBLISHED_TRACK: args.data}
 
-    if any(track != PUBLISHED_TRACK for track in paths) and args.orbit is None:
-        parser.error("The 0802 and 0942 tracks require --orbit to locate the GMF range window")
     for track in paths:
         last_beam = len(BEAM_PASSES) if track == PUBLISHED_TRACK else len(MORNING_BEAM_TIMES[track])
         if args.beam_pass and max(args.beam_pass) > last_beam:
             parser.error(f"Track {track} has beam passes 1 through {last_beam}")
 
-    metadata = args.metadata
-    if metadata is None:
-        candidates = sorted(archive_dir.rglob("leo-u.tlan"))
-        if len(candidates) != 1:
-            parser.error(f"Use --metadata to locate leo-u.tlan (found {len(candidates)} copies)")
-        metadata = candidates[0].parent
     radar = radardef.EiscatUHF(location=EiscatUHFLocation.TROMSO, beam_type=BeamType.CASSEGRAIN)
-    orbit = load_orbit(args.orbit, *ORBIT_TIME_RANGE_UTC) if args.orbit else None
+    orbit = load_orbit(args.orbit, *ORBIT_TIME_RANGE_UTC)
+    output_dir = Path(args.output_dir) if args.output_dir else None
     published_only = tuple(paths) == (PUBLISHED_TRACK,)
     for track, path in paths.items():
-        if track == PUBLISHED_TRACK:
-            beams = BEAM_PASSES
-        else:
-            assert orbit is not None
-            beams = morning_beam_passes(track, orbit, radar)
+        beams = BEAM_PASSES if track == PUBLISHED_TRACK else morning_beam_passes(track, orbit, radar)
         default_beams = [1, 6, 8, 10, 12] if published_only else list(beams)
-        output = args.output_dir if published_only else args.output_dir / track
-        output.mkdir(parents=True, exist_ok=True)
+        output = output_dir / track if output_dir is not None and not published_only else output_dir
 
-        exp = load_experiment(radar, path, metadata)
+        exp = load_experiment(radar, path, args.metadata)
         reader = radar.load_data(path, exp_def=exp, cache=True)
         print(f"Track {track} | {path.name}, {exp.radar_frequency:g} MHz, {exp.t_samp_usec} µs samples")
         for number in args.beam_pass or default_beams:
             beam = beams[number]
             print(f"Beam pass {number}, {beam.start} UTC")
             rows = measure_pass(reader, beam, args.duration, args.min_snr, args.tx_delay)
-            report_pass(rows, number, beam, args.min_snr, exp.wavelength, output, radar, orbit)
-            if not args.show:
-                plt.close("all")
+            report_pass(
+                rows, number, beam, args.min_snr, exp.wavelength, output, radar, orbit, show=args.show
+            )
     if args.show:
         plt.show()
 
