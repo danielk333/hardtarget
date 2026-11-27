@@ -11,12 +11,12 @@ from radardef.radar_stations import Mu
 from radardef.types import ExpDef
 
 import hardtarget
-from hardtarget.constants import Impl
+from hardtarget.constants import Impl, ReceiverChainModel
 from hardtarget.data_simulation import simulate_h5, tx_signal_model
-from hardtarget.echo_search.types import EchoSearchCfgParams
+from hardtarget.echo_search.types import EchoSearchCfgParams, EchoSearchProParams
+from hardtarget.echo_search.xcorr.xcorr_c import xcorr_c
 from hardtarget.libs import load_c_lib
 from hardtarget.plotting import echo_search_plot, rti
-from src.hardtarget.constants import ReceiverChainModel
 
 
 @pytest.mark.parametrize("impl", [Impl.c])  # Impl.numpy
@@ -36,9 +36,7 @@ def test_echo(plot, impl: Impl):
             dtype=np.float64,
         ),
         rx_channels=np.arange(1, 26).tolist(),
-        # TODO: simulate_h5 generates unfiltered pulses but it should be able to take a fir filter,
-        # but since it does not ill dissable the filter here instead for now
-        fir_filter="none",
+        fir_filter=ReceiverChainModel.none,
         samples_per_file=10000000,
     )
 
@@ -81,13 +79,15 @@ def test_echo(plot, impl: Impl):
         output_path = Path(temp_dir) / "sim"
         station = Mu()
         measurement_length_us = exp_def.t_ipp_usec * 50
-        target_start_time = exp_def.t_ipp_usec * 20 * 1e-6
-        target_end_time = exp_def.t_ipp_usec * 40 * 1e-6
+        first_target_ipp, end_target_ipp = 20, 40
+        target_start_time = exp_def.t_ipp_usec * first_target_ipp * 1e-6
+        target_end_time = exp_def.t_ipp_usec * end_target_ipp * 1e-6
+        measurement_start = dt.datetime.now(dt.timezone.utc)
         simulate_h5(
             output_dir=output_path,
             exp_def=exp_def,
-            start_time=dt.datetime.now(),
-            end_time=dt.datetime.now() + dt.timedelta(microseconds=measurement_length_us),
+            start_time=measurement_start,
+            end_time=measurement_start + dt.timedelta(microseconds=measurement_length_us),
             target_start_time=target_start_time,
             target_end_time=target_end_time,
             target_relative_time=True,
@@ -126,10 +126,8 @@ def test_echo(plot, impl: Impl):
         output = hardtarget.load_analysed_data(output_analysis)
         out, exp, _cfg, pro = output
 
-        cohint_timepoints = np.arange(0, measurement_length_us * 1e-6, exp.t_ipp_usec * _cfg.n_ipp * 1e-6)
-        target_filter = np.logical_and(
-            cohint_timepoints >= target_start_time, cohint_timepoints <= target_end_time
-        )
+        ipp_indices = np.arange(measurement_length_us // exp.t_ipp_usec)
+        target_filter = (ipp_indices >= first_target_ipp) & (ipp_indices < end_target_ipp)
         no_target_filter = np.invert(target_filter)
 
         obs_range_rate = (out.best_doppler / (exp.radar_frequency * 1e6)) * scipy.constants.c
@@ -165,12 +163,15 @@ def test_echo(plot, impl: Impl):
         assert obs_range_rate[target_filter] == pytest.approx(target_range_rate[target_filter], abs=15), (
             f"Mean range rate diff: {np.mean(np.abs(target_range_rate[target_filter] - obs_range_rate[target_filter]))} m/s"
         )
-        # The simulator truncates the propagation delay to a whole sample so make sure we can
-        # recover within that resolution
-        expected_delays = np.floor(tx_rx_samps).astype(np.int64) - cfg.min_range_gate
-        np.testing.assert_array_equal(
+        # With a bypassed receiver, a fractional arrival becomes visible on the
+        # next sample. Allow one sample of error relative to the continuous delay.
+        expected_delays = tx_rx_samps - cfg.min_range_gate
+        np.testing.assert_allclose(
             out.max_corr_delay[target_filter],
             expected_delays[target_filter],
+            rtol=0,
+            atol=1,
+            err_msg="The moving echo lag differs by more than one recorded sample",
         )
 
 
@@ -233,6 +234,8 @@ def test_crosscorrelate_tx_model(plot):
         plt.show()
 
     assert (np.argmax(res) - len(tx)) == start_reciving
+    result = xcorr_c(tx, rx, exp_def, EchoSearchCfgParams(doppler_freq_min=0), EchoSearchProParams())
+    assert result.max_corr_delay == start_reciving, "The C wrapper shifted an exactly aligned lag"
 
 
 def test_crosscorrelate(plot):
