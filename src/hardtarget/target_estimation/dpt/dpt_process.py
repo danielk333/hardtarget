@@ -47,16 +47,15 @@ class DPTProcess(TargetEstimationProcess[DPTCfgParams, DPTProParams]):
             f"ipp_delay_parameter: {cfg_params.ipp_delay_parameter} can not be larger or equal to n_ipp: {cfg_params.n_ipp}"
         )
 
-        decimated_ipp_delay_parameter = np.floor(
-            exp_def.ipp_samps * cfg_params.ipp_delay_parameter / cfg_params.frequency_decimation
-        ).astype(np.int64)
-        _step = 2 * decimated_ipp_delay_parameter * cfg_params.frequency_decimation / exp_def.sample_rate
+        fft_decimation = pro_params.decimation * cfg_params.frequency_decimation
+        decimated_ipp_delay_parameter = exp_def.ipp_samps * cfg_params.ipp_delay_parameter // fft_decimation
+        fft_sample_interval_s = fft_decimation / exp_def.sample_rate
+        lag_s = decimated_ipp_delay_parameter * fft_sample_interval_s
 
         _max_accels_len = pro_params.decimated_read_length - decimated_ipp_delay_parameter
-        accelerations = fft.fftshift(
-            fft.fftfreq(_max_accels_len, d=cfg_params.frequency_decimation / exp_def.sample_rate)
-        )
-        accelerations = accelerations * exp_def.wavelength / _step  # m/s^2
+        accelerations = fft.fftshift(fft.fftfreq(_max_accels_len, d=fft_sample_interval_s))
+        # Phase differencing a quadratic phase gives a tone at a * lag / wavelength.
+        accelerations = accelerations * exp_def.wavelength / lag_s  # m/s^2
 
         # filter accels
         _accel_inds = np.logical_and(

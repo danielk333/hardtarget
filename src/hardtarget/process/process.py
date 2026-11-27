@@ -687,7 +687,7 @@ class Process(ABC, Generic[GenericCfg, GenericPro, GenericVars, GenericOut, Gene
         if self.pro_params.decimation > 1:
             window_length = self.pro_params.decimation
             rx = signal.lfilter(np.ones(window_length) / window_length, [1.0], rx)  # type: ignore[attr-defined]
-            rx = np.array(rx[::window_length])
+            rx = np.array(rx[..., ::window_length])
             tx = signal.lfilter(np.ones(window_length) / window_length, [1.0], tx)  # type: ignore[attr-defined]
             tx = np.array(tx[::window_length])
 
