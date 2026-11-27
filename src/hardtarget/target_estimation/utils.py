@@ -82,7 +82,7 @@ def estimate_range_dependant_noise(
     tx_len: int,
     tx_pulse_len: int,
     window_size: int,
-    object_start: int | None = None,
+    object_start: int | npt.NDArray[np.integer] | list[int] | None = None,
 ) -> npt.NDArray[np.float64]:
     """
     Estimate range dependant noise power.
@@ -92,7 +92,8 @@ def estimate_range_dependant_noise(
         tx_len: Length of the sampled transmitted data (over one ipp)
         tx_pulse_len: Length of the transmitted pulse.
         window_size: Size of sliding window, if set larger than rx it will default to rx len
-        object_start (optional): If an object is present, mark its start.
+        object_start (optional): If an object is present, mark its start. For multiple objects,
+                                 add each start in a array or list.
     Returns:
         Range dependant noise power.
     """
@@ -100,12 +101,16 @@ def estimate_range_dependant_noise(
     windows = list(sliding_window_view(np.arange(rx.shape[0]), window_shape=window_size))
 
     if object_start is not None:
-        # If tx is padded (containing more data than the code) a guard is added
-        guard = tx_len - tx_pulse_len
-        # Mask object, make sure not out of bounds
-        mask_start = max(object_start - guard, 0)
-        mask_end = min(object_start + tx_len + guard, window_size)
-        windows = [w[(w < mask_start) | (w > mask_end)] for w in windows]
+        if not isinstance(object_start, (list, np.ndarray)):
+            object_start = [object_start]
+
+        for start_index in object_start:
+            # If tx is padded (containing more data than the code) a guard is added
+            guard = tx_len - tx_pulse_len
+            # Mask object, make sure not out of bounds
+            mask_start = max(start_index - guard, 0)
+            mask_end = min(start_index + tx_len + guard, window_size)
+            windows = [w[(w < mask_start) | (w > mask_end)] for w in windows]
 
     noise_power = np.full(rx.shape[0] - tx_len + 1, np.nan)
     for wi, window in enumerate(windows[: rx.shape[0] - window_size + 1]):
