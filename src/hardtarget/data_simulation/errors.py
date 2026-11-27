@@ -6,6 +6,7 @@ Error estimations
 
 import shutil
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import numpy.typing as npt
@@ -19,6 +20,57 @@ from hardtarget.constants import Impl, ReceiverChainModel, TargetEstimationMetho
 from hardtarget.target_estimation.types import MFOutArgs, TargetEstimationCfgParams, TargetEstimationProParams
 
 from .simulate_drf import DRFSimParams, simulate_drf
+from .utils import noise_generator
+
+
+def numerical_voltage_jacobian(
+    simulate: Callable[[npt.NDArray], npt.NDArray],
+    parameters: npt.NDArray,
+    steps: npt.NDArray,
+) -> npt.NDArray:
+    """Differentiate the recorded complex voltages with respect to real parameters."""
+    columns = [
+        (simulate(parameters + offset).ravel() - simulate(parameters - offset).ravel()) / (2 * step)
+        for step, offset in zip(steps, np.diag(steps))
+    ]
+    return np.column_stack(columns)
+
+
+def linearized_fit_jacobian(voltage_jacobian: npt.NDArray) -> npt.NDArray:
+    """Map perturbations in stacked real and imaginary voltages to the local flat-prior MAP fit."""
+    real_jacobian = np.vstack((voltage_jacobian.real, voltage_jacobian.imag))
+    # Scale the columns before solving because delay, frequency and phase have different units.
+    scale = np.linalg.norm(real_jacobian, axis=0)
+    if np.any(scale == 0):
+        raise np.linalg.LinAlgError("A fit parameter has zero voltage derivative")
+    normalized = real_jacobian / scale
+    if np.linalg.matrix_rank(normalized) < normalized.shape[1]:
+        raise np.linalg.LinAlgError("The voltage derivatives do not identify all fit parameters")
+    # QR gives the fit sensitivity K after undoing the column scaling.
+    # For white quadrature noise, sigma**2 * (K @ K.T) equals inv(J.T @ Sigma_inv @ J).
+    # The QR solve avoids squaring the condition number of the real Jacobian J.
+    q, r = np.linalg.qr(normalized)
+    return np.linalg.solve(r, q.T) / scale[:, None]
+
+
+def monte_carlo_fit_errors(
+    simulate: Callable[[npt.NDArray], npt.NDArray],
+    fit: Callable[[npt.NDArray], npt.NDArray],
+    truth: npt.NDArray,
+    simulated_parameters: npt.NDArray,
+    noise_sigma: npt.NDArray,
+    rng: np.random.Generator,
+    phase_index: int | None = None,
+) -> npt.NDArray:
+    """Recover parameter errors by passing noisy, simulated voltage records to the configured fit."""
+    estimates = np.empty_like(truth, dtype=float)
+    for index, (parameters, sigma) in enumerate(zip(simulated_parameters, noise_sigma, strict=True)):
+        voltage = simulate(parameters)
+        estimates[index] = fit(voltage + noise_generator(sigma, voltage.shape, rng=rng))
+    errors = estimates - truth
+    if phase_index is not None:
+        errors[:, phase_index] = np.angle(np.exp(1j * errors[:, phase_index]))
+    return errors
 
 
 def linearized_mle_covariance(
@@ -127,9 +179,8 @@ def linearized_mle_covariance(
 
     tx_pulse_samps = np.round(tx_pulse_length * 1e-6 * exp_def.sample_rate).astype(np.int64)
     coh_samples = tx_pulse_samps * n_ipp
-    z_sigma_inv = snr / (2 * coh_samples)
-    S = np.linalg.inv(np.real(np.transpose(np.conj(A)) @ A * z_sigma_inv))
-    return S
+    fit_jacobian = linearized_fit_jacobian(A)
+    return (2 * coh_samples / snr) * (fit_jacobian @ fit_jacobian.T)
 
 
 def monte_carlo_sample_errors(

@@ -1,4 +1,8 @@
+import numpy as np
 import pytest
+from radardef.types import ExpDef
+
+from hardtarget.constants import ReceiverChainModel
 
 
 def pytest_addoption(parser):
@@ -26,6 +30,26 @@ def pytest_addoption(parser):
 @pytest.fixture(scope="session")
 def plot(request):
     return request.config.getoption("--plot")
+
+
+@pytest.fixture
+def pulse_experiment():
+    return ExpDef(
+        name="test_pulse",
+        radar_frequency=930.0,
+        t_ipp_usec=128,
+        t_samp_usec=1,
+        t_tx_start_usec=8,
+        t_tx_end_usec=32,
+        t_rx_start_usec=32,
+        t_rx_end_usec=120,
+        baud_length_usec=8,
+        rx_channels=["sim"],
+        tx_channel="sim",
+        samples_per_file=128,
+        fir_filter=ReceiverChainModel.triangular_fir,
+        code=np.array([1.0, -1.0, 1.0]),
+    )
 
 
 @pytest.fixture(scope="session")

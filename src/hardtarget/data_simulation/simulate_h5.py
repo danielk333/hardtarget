@@ -12,7 +12,8 @@ import numpy.typing as npt
 from pyant.models.array import Array, ArrayParams
 from radardef.types import ExpDef
 
-from hardtarget.data_simulation.utils import TrajectoryFunction, noise_generator, waveform_generator
+from hardtarget.data_simulation.pulse_simulator import PulseSimulator
+from hardtarget.data_simulation.utils import TrajectoryFunction, simulation_progress
 from hardtarget.utils.range_conversion import range_to_range_gate
 
 
@@ -64,9 +65,12 @@ def simulate_h5(
     beam_params: ArrayParams | None = None,
     snr_function: Callable | None = None,
     noise_sigma: float | None = None,
+    receiver_chain: str | None = None,
+    include_tx_signal: bool = False,
+    progress: bool = False,
 ) -> Path:
     """
-    Simulate H5 data from a multichannel radar, note only rx samples are stored. The dataloader is padding the data later.
+    Simulate multichannel H5 data with MU-style RX windows and an optional TX monitor.
 
     Args:
         output_dir: Output directory.
@@ -75,12 +79,20 @@ def simulate_h5(
         end_time: End time of measurement, either in datetime or sec.
         target_start_time (optional): Start time of object in the measurement, either in datetime or sec.
         target_end_time (optional): End time of object in the measurement, either in datetime or sec.
-        target_relative_time (optional): If the target times are relative to the start time.
-        trajectory_function (optional): Function modeling the trajectory of a object over time.
+        target_relative_time (optional): Interpret the target bounds as seconds from recording start.
+        trajectory_function (optional): Two-way path length in metres and direction at each receive
+            time in seconds from the start of the recording.
         beam (optional): Beam of the radar stations. Only optional if no object is present.
         beam_params (optional): Beam paramters of the radar stations. Only optional if no object is present.
         snr_function (optional): Function modeling the signal to noise ratio over time.
-        noise_sigma (optional): Noise.
+        noise_sigma (optional): Noise standard deviation per recorded quadrature.
+        receiver_chain (optional): Receiver model. Defaults to exp_def.fir_filter.
+            Use "none" to sample directly at the recorded rate.
+        include_tx_signal (optional): Store the simulated TX voltage at unit amplitude in
+            `tx_monitor`, with one full IPP per row at the recorded sample rate. The rows
+            correspond to the RX IPPs in `data`. If specified, the experiment's TX channel
+            is stored as the dataset's `tx_channel` attribute. The MU loader reads RX only.
+        progress (optional): Show progress while generating IPPs and writing H5 files.
     """
 
     # Extract timepoints
@@ -106,93 +118,79 @@ def simulate_h5(
         raise TypeError("Measurement start and end time should be in the same format")
 
     n_ipps = int((end_time_us - start_time_us) // exp_def.t_ipp_usec)
-    if target_relative_time:
-        target_start_ipp = target_start_us // exp_def.t_ipp_usec
-        target_end_ipp = target_end_us // exp_def.t_ipp_usec
-    else:
-        target_start_ipp = (target_start_us - start_time_us) // exp_def.t_ipp_usec
-        target_end_ipp = (target_end_us - start_time_us) // exp_def.t_ipp_usec
+    if not target_relative_time:
+        target_start_us -= start_time_us
+        target_end_us -= start_time_us
 
     # Create output dir
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Calculate rx and tx sections
-    rx_start_samp = int(exp_def.t_rx_start_usec / exp_def.t_samp_usec)
-    rx_end_samp = int(exp_def.t_rx_end_usec / exp_def.t_samp_usec)
-    rx_samps = rx_end_samp - rx_start_samp
-    tx_start_samp = int(exp_def.t_tx_start_usec / exp_def.t_samp_usec)
-    tx_end_samp = int(exp_def.t_tx_end_usec / exp_def.t_samp_usec)
-
-    # TODO: add an ADC-grid simulator with for fractional TX
-    # timing and receiver chain simulation.
-
-    # Generate stream of data
-    ipp_data = np.zeros((len(exp_def.rx_channels), n_ipps, rx_samps), dtype=np.complex64)
-    for i in range(n_ipps):
-        if exp_def.code.ndim > 1:
-            code = exp_def.code[i % exp_def.code.shape[0]]
-        else:
-            code = exp_def.code
-        # Generate tx wave
-        tx_wave = waveform_generator(
-            n_tx_samps=tx_end_samp - tx_start_samp,
-            sample_rate=exp_def.sample_rate,
-            baud_length_sec=exp_def.baud_length_usec * 1e-6,
-            code=code,
-            dtype=np.complex64,
-        )
-
-        ipp_data[:, i, :] = generate_rx_vectors(
-            exp=exp_def,
-            ipp_n=i,
-            is_object_present=(i >= target_start_ipp and i <= target_end_ipp),
-            tx_wave=tx_wave,
-            beam=beam,
-            beam_params=beam_params,
-            noise_sigma=noise_sigma,
-            trajectory_function=trajectory_function,
-            snr_function=snr_function,
-        )
-
-        if noise_sigma:
-            ipp_data[:, i] += noise_generator(
-                noise_sigma,
-                ipp_data[:, i].shape,
-                dtype=np.complex64,
-            )
+    simulator = PulseSimulator(
+        exp_def,
+        trajectory_function,
+        receiver_chain,
+        noise_sigma,
+        snr_function,
+        n_channels=len(exp_def.rx_channels),
+        beam=beam,
+        beam_params=beam_params,
+    )
+    exp_def = simulator.exp
+    rx_samps = simulator.rx_stop - simulator.rx_start
+    ipp_data = np.empty((len(exp_def.rx_channels), n_ipps, rx_samps), dtype=np.complex64)
+    with simulation_progress(progress, n_ipps, "Simulating H5") as progress_bar:
+        for i in range(n_ipps):
+            ipp_data[:, i, :] = simulator.record_rx(i, target_start_us, target_end_us)
+            if progress_bar is not None:
+                progress_bar.update()
 
     # Split data to files
     n_samps = n_ipps * exp_def.ipp_samps
     n_files = -(n_samps // -exp_def.samples_per_file)
     ipps_per_file = exp_def.samples_per_file // exp_def.ipp_samps
-    for i in range(n_files):
-        # Extract data for relevant ipps
-        data = ipp_data[:, i * ipps_per_file : (i + 1) * ipps_per_file]
+    with simulation_progress(progress, n_files, "Writing H5") as progress_bar:
+        for i in range(n_files):
+            # Extract data for relevant ipps
+            first_ipp = i * ipps_per_file
+            data = ipp_data[:, first_ipp : first_ipp + ipps_per_file]
 
-        # Calculate file start and end
-        file_start_time = start_time + dt.timedelta(
-            microseconds=i * exp_def.samples_per_file * exp_def.t_samp_usec
-        )
-        file_end_time = file_start_time + dt.timedelta(
-            microseconds=(data.shape[1] * exp_def.ipp_samps * exp_def.t_samp_usec)
-        )
-        # Declare file name and location
-        output_file = output_dir / (
-            file_start_time.strftime("%Y-%m-%dT%H.%M.%S.%f").replace(":", ".") + "000000.h5"
-        )
+            # Calculate file start and end
+            file_start_time = start_time + dt.timedelta(
+                microseconds=i * exp_def.samples_per_file * exp_def.t_samp_usec
+            )
+            file_end_time = file_start_time + dt.timedelta(
+                microseconds=(data.shape[1] * exp_def.ipp_samps * exp_def.t_samp_usec)
+            )
+            # Declare file name and location
+            output_file = output_dir / (
+                file_start_time.strftime("%Y-%m-%dT%H.%M.%S.%f").replace(":", ".") + "000000.h5"
+            )
 
-        # Write data
-        with h5py.File(output_file, "w") as h5file:
-            # Add attributes
-            h5file.attrs["filename"] = output_file.name
-            h5file.attrs["date"] = file_start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[0:10]
-            h5file.attrs["path"] = str(output_file)
-            h5file.attrs["record_start_time"] = file_start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")
-            h5file.attrs["record_end_time"] = file_end_time.strftime("%Y-%m-%dT%H:%M:%S.%f")
+            # Write data
+            with h5py.File(output_file, "w") as h5file:
+                # Add attributes
+                h5file.attrs["filename"] = output_file.name
+                h5file.attrs["date"] = file_start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")[0:10]
+                h5file.attrs["path"] = str(output_file)
+                h5file.attrs["record_start_time"] = file_start_time.strftime("%Y-%m-%dT%H:%M:%S.%f")
+                h5file.attrs["record_end_time"] = file_end_time.strftime("%Y-%m-%dT%H:%M:%S.%f")
+                h5file.attrs["fir_filter"] = str(exp_def.fir_filter)
 
-            # Create dataset
-            h5file.create_dataset("data", data=data)
-            h5file.create_dataset("rx_channels", data=exp_def.rx_channels)
+                # Create dataset
+                h5file.create_dataset("data", data=data)
+                h5file.create_dataset("rx_channels", data=exp_def.rx_channels)
+                if include_tx_signal:
+                    # TODO: Add a radardef loader that exposes this full-IPP TX monitor alongside
+                    # the MU-style RX windows. The MU loader only reads the RX dataset.
+                    tx = np.asarray(
+                        [simulator.record_tx(ipp) for ipp in range(first_ipp, first_ipp + data.shape[1])],
+                        dtype=np.complex64,
+                    )
+                    monitor = h5file.create_dataset("tx_monitor", data=tx)
+                    if exp_def.tx_channel is not None:
+                        monitor.attrs["tx_channel"] = exp_def.tx_channel
+            if progress_bar is not None:
+                progress_bar.update()
 
     return output_dir
 

@@ -1,7 +1,9 @@
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any, NamedTuple, Protocol
 
 import numpy as np
 import numpy.typing as npt
+from radardef.tools.mpi_tools import CommBar, CommMock
 
 SIMULATION_PARAMS = [
     "epoch",
@@ -47,6 +49,18 @@ class DRFSimParams(NamedTuple):
     tx_amp: float = 1
 
 
+def simulation_progress(
+    enabled: bool, total: int, description: str
+) -> AbstractContextManager[CommBar | None]:
+    if not enabled or total <= 0:
+        return nullcontext()
+
+    # Each serial simulation needs its own queue for progress updates.
+    comm = CommMock()
+    comm.message_que = []
+    return CommBar(tot=total, desc=description, comm=comm)
+
+
 def waveform_generator(
     n_tx_samps: int,
     sample_rate: float,
@@ -63,6 +77,9 @@ def waveform_generator(
     return signal
 
 
-def noise_generator(noise_sigma: float, shape: tuple, dtype: Any = np.complex128) -> npt.NDArray:
-    """Noise generator"""
-    return noise_sigma * (np.random.randn(*shape) + 1j * np.random.randn(*shape)).astype(dtype)
+def noise_generator(
+    noise_sigma: float, shape: tuple, dtype: Any = np.complex128, rng: np.random.Generator | None = None
+) -> npt.NDArray:
+    """White complex Gaussian noise with standard deviation noise_sigma in each quadrature."""
+    draw = np.random.standard_normal if rng is None else rng.standard_normal
+    return noise_sigma * (draw(shape) + 1j * draw(shape)).astype(dtype)

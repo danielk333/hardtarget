@@ -4,6 +4,7 @@ Tx signal models, used to simulate tx signals when not available.
 
 import numpy as np
 import numpy.typing as npt
+from radardef.types import ExpDef
 from scipy import interpolate
 from scipy.fft import fft, fftfreq, ifft
 
@@ -87,14 +88,21 @@ def simulate_pulse_code(
     start_samp: float = 0,
 ) -> npt.NDArray[np.complex128]:
 
-    # Prevent floating point arithmitic from creating an additional sample 
-    #somewhere when it should not be there
+    # Keep a pulse that starts on an ADC tick aligned after unit conversion.
     nearest_sample = round(start_samp)
     if np.isclose(start_samp, nearest_sample, rtol=0, atol=1e-8):
         start_samp = nearest_sample
     t_usec = (np.arange(signal_length) - start_samp) * t_samp_usec
+    return sample_pulse_code(code, t_usec, baud_length_usec, ipp_t_usec)
 
-    # If code is 2 diemensional it is assumed that more than 1 ipps are used
+
+def sample_pulse_code(
+    code: npt.NDArray[np.float64],
+    t_usec: npt.NDArray[np.float64],
+    baud_length_usec: int,
+    ipp_t_usec: int,
+) -> npt.NDArray[np.complex128]:
+    """Sample the code at elapsed transmit times relative to the first baud."""
     code_2d = np.atleast_2d(code)
     num_pulses, code_length = code_2d.shape
 
@@ -172,6 +180,8 @@ def tx_signal_model(
     sub_resolution: int | npt.NDArray[np.float64] = 1,
     filt: ReceiverChainModel | DigitalReceiverChain | str = ReceiverChainModel.b414d15_gaus,
     normalize: bool = False,
+    doppler_hz: float = 0.0,
+    phase_rad: float = 0.0,
 ) -> npt.NDArray[np.complex128]:
     """
     Tx signal simulation, based on a filtered version of a analytic coded finite bandwidth signal.
@@ -187,6 +197,8 @@ def tx_signal_model(
         sub_resolution: Datapoints per sample to use when upsampling the tx signal
         fir_filter: Downsampling filter used on transmitter
         normalize: Normalize the output signal (z-score transform)
+        doppler_hz: Baseband frequency shift before receiver filtering
+        phase_rad: Baseband phase at the first ADC sample
 
     Returns:
         Tx signal of size (read_length, sub resolution) containing the interpolated signal based on the code
@@ -231,6 +243,10 @@ def tx_signal_model(
             inds = np.abs(signal) > 0
             signal[inds] = fsignal[inds]
 
+        if doppler_hz != 0 or phase_rad != 0:
+            time_s = np.arange(len(signal)) * (t_samp_usec * 1e-6 / filt.decimation)
+            signal *= np.exp(1j * (phase_rad + 2 * np.pi * doppler_hz * time_s))
+
         # NOTE: receiver model already compensates its group delay
         signals[:, ind] = filt.model(signal)
 
@@ -240,3 +256,33 @@ def tx_signal_model(
         signals = (signals - mu[None, :]) / sig[None, :]
 
     return signals
+
+
+def simulate_pulse(
+    exp: ExpDef,
+    delay_s: float,
+    doppler_hz: float,
+    phase_rad: float,
+    amplitude: float = 1.0,
+    tx_delay: float = 0.0,
+) -> npt.NDArray[np.complex128]:
+    """Simulate one recorded IPP with a fixed envelope delay and phase at IPP start.
+
+    The code is sampled at the ADC rate. The receiver then filters and decimates
+    the Doppler-shifted voltage. The return value includes the whole IPP, so a
+    caller can apply the receive window of the experiment or processing method.
+    """
+    code = np.atleast_2d(exp.code)[0]
+    recorded = tx_signal_model(
+        code=code,
+        baud_length_usec=exp.baud_length_usec,
+        t_samp_usec=exp.t_samp_usec,
+        ipp_samps=exp.ipp_samps,
+        read_length=exp.ipp_samps,
+        bandwidth=None,
+        start_samp=exp.t_tx_start_usec / exp.t_samp_usec + tx_delay + delay_s * exp.sample_rate,
+        filt=exp.fir_filter,
+        doppler_hz=doppler_hz,
+        phase_rad=phase_rad,
+    )
+    return amplitude * recorded[:, 0]

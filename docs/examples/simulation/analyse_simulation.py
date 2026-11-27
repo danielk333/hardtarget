@@ -24,7 +24,6 @@ from hardtarget import (
     plotting,
     target_estimation,
 )
-from hardtarget.constants import ReceiverChainModel
 from hardtarget.data_simulation import simulate_h5
 from hardtarget.interferometry.types import DOACfgParams, DOAOutArgs, DOAProParams
 
@@ -33,8 +32,7 @@ from hardtarget.interferometry.types import DOACfgParams, DOAOutArgs, DOAProPara
 
 # Station and experiment specs
 station = Mu()
-# TODO: The H5 simulator does not implement the receiver chain yet
-experiment = mu_exp.copy(fir_filter=ReceiverChainModel.none)
+experiment = mu_exp
 # Temporary directory
 tmp_dir = tempfile.TemporaryDirectory()
 # Data directory
@@ -42,7 +40,7 @@ data_path = Path(tmp_dir.name) / "data"
 
 # ## Trajectory function
 # ---
-# Object moving across the beam at a range of 110 km
+# The path crosses the beam near 95 km range.
 
 
 def trajectory_func(t: npt.NDArray) -> tuple[npt.NDArray, npt.NDArray]:
@@ -68,23 +66,24 @@ def trajectory_func(t: npt.NDArray) -> tuple[npt.NDArray, npt.NDArray]:
 # The mu radar will be used as the source of the simulation.
 
 # Start and end time of measurement and when the object is visible
-measurement_start = dt.datetime.now()
+measurement_start = dt.datetime.now(dt.timezone.utc)
 measurement_end = measurement_start + dt.timedelta(seconds=1)
-target_start_time_us = 250000
-target_end_time_us = 750000
+target_start_s = 0.25
+target_end_s = 0.75
 # Simulate data and write to file
 simulate_h5(
     output_dir=data_path,
     exp_def=experiment,
     start_time=measurement_start,
     end_time=measurement_end,
-    target_start_time=target_start_time_us,
-    target_end_time=target_end_time_us,
+    target_start_time=target_start_s,
+    target_end_time=target_end_s,
     target_relative_time=True,
     trajectory_function=trajectory_func,
     noise_sigma=0.1,
     beam=station.beam,
     beam_params=station.beam_parameters,
+    progress=True,
 )
 # Load the raw data so it's available if needed.
 data = station.load_data(data_path, exp_def=experiment, cache=False)
@@ -99,7 +98,7 @@ cfg = {
     "n_ipp": 1,
     "ipp_offset": 0,
     "min_range_gate": 81,
-    "max_range_gate": 140,
+    "max_range_gate": -1,
     "range_gate_step": 1,
     "num_cohints_per_file": 500,
     "tx_amp_limit": 0.2,
@@ -117,13 +116,14 @@ cfg = {
 
 # ## Echo search
 # ---
-# Run an echo search and see that we have a 100% match of an event.
+# Run an echo search and locate the event by its normalized correlation.
 
 output_path = Path(tmp_dir.name) / "echo_search"
 echo_search(
     data=data,
     config=cfg,
     output=output_path,
+    progress=True,
 )
 
 # ### Plot echo search results
@@ -226,6 +226,7 @@ direction_of_arrival(
     beam_params=station.beam_parameters,
     output=output_path,
     relative_time=True,
+    progress=True,
 )
 
 # ### Plot direction of arrival results
@@ -258,8 +259,8 @@ ax = plotting.plot_true_vs_estimated_trajectory(
     pointing=np.array([data.pointing(0)[0], data.pointing(0)[1]]),
     measurement_start=measurement_start,
     measurement_end=measurement_end,
-    target_start_us=target_start_time_us,
-    target_end_us=target_end_time_us,
+    target_start_us=round(target_start_s * 1e6),
+    target_end_us=round(target_end_s * 1e6),
     detection_limit=10.0,
 )
 fig.set_size_inches(10, 10)

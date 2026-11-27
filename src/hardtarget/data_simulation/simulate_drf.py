@@ -7,6 +7,7 @@ import logging
 import pathlib
 import re
 import shutil
+from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable
@@ -14,12 +15,11 @@ from typing import Any, Callable
 import digital_rf as drf
 import numpy as np
 import numpy.typing as npt
-import scipy.constants
 from radardef.types import BoundParams, ExpDef, Expparam, Metaparam
 
-from hardtarget.data_simulation.utils import noise_generator, waveform_generator
+from hardtarget.data_simulation.pulse_simulator import PulseSimulator
 
-from .utils import DRFSimParams
+from .utils import DRFSimParams, simulation_progress
 
 logger = logging.getLogger(__name__)
 
@@ -35,88 +35,70 @@ def simulate_drf(
     dir_cadence_secs: int = 3600,
     file_cadence_millisecs: int = 1000,
     clobber: bool = False,
-    include_tx_signal: bool = True,
+    include_tx_signal: bool | None = None,
     dtype: Any = np.complex128,
+    receiver_chain: str | None = None,
+    progress: bool = False,
 ) -> npt.NDArray:
     """
-    Simulates a digital rf signal.
+    Simulate unaliased echoes sampled and filtered by the experiment's receiver.
 
     Args:
         output_path: Path to directory to store the simulated measurement.
-        range_function: Range function, used to model the range input: time point [seconds] output: range [km]
+        range_function: Two-way propagation path length in metres at each receive time in seconds
+            from the simulation epoch. Return a nonfinite value where there is no echo.
         sim_params: Simulation parameters, specifics to control the simulation.
         exp_def: Experiment parameters used to model the signal.
         bounds_params: Epoch bounds, start and end of measurement.
-        snr_function (optional): Signal to noise ratio function, used to simulate the snr.
+        snr_function (optional): Echo SNR as a function of receive time in seconds.
         compression_level (optional): Compression level on the raw data.
         dir_cadence_secs (optional): int = 3600,
         file_cadence_millisecs (optional): int = 1000,
         clobber (optional): If old files should be overwritten, set to true.
+        include_tx_signal (optional): Record the TX monitor. Defaults to whether the experiment
+            defines a TX channel. When enabled without a TX channel, record TX in the RX channel.
+            If overriding the default, pass the corresponding tx_channel in the experiment
+            definition used for analysis. Use None there for modeled TX.
         dtype (optional): Data type
+        receiver_chain (optional): Receiver model. Defaults to exp_def.fir_filter.
+            Use "none" to sample directly at the recorded rate.
+        progress (optional): Show progress as IPPs are generated and written.
 
+    Returns:
+        The RX stream, including TX if both use the same channel.
     """
 
-    # ------- Channel data --------
+    def trajectory(time_s: npt.NDArray) -> tuple[npt.ArrayLike, None]:
+        return range_function(time_s), None
 
-    sample_rate = exp_def.sample_rate
-
-    rx_start_usec = exp_def.t_rx_start_usec
-    rx_end_usec = exp_def.t_rx_end_usec
-    tx_start_usec = exp_def.t_tx_start_usec
-    tx_end_usec = exp_def.t_tx_end_usec
-
+    simulator = PulseSimulator(
+        exp_def, trajectory, receiver_chain, noise_sigma=sim_params.noise_sigma, snr_function=snr_function
+    )
+    exp_def = simulator.exp
+    rx_channel = exp_def.rx_channels[0]
+    tx_channel = exp_def.tx_channel
+    if include_tx_signal is False:
+        tx_channel = None
+    elif include_tx_signal is True and tx_channel is None:
+        tx_channel = rx_channel
+    exp_def = exp_def.copy(rx_channels=[rx_channel], tx_channel=tx_channel)
+    shared_channel = tx_channel is not None and str(tx_channel) == str(rx_channel)
     ipp_samp = exp_def.ipp_samps
-    wavelength = exp_def.wavelength
-    rx_start_samp = np.round(rx_start_usec / exp_def.t_samp_usec).astype(np.int64)
-    rx_end_samp = np.round(rx_end_usec / exp_def.t_samp_usec).astype(np.int64)
-    n_rx_samps = rx_end_samp - rx_start_samp
-    rx_select = np.full((ipp_samp,), False, dtype=bool)
-    rx_select[rx_start_samp:rx_end_samp] = True
+    first_ipp = sim_params.start_time_us // exp_def.t_ipp_usec
+    last_ipp = sim_params.end_time_us // exp_def.t_ipp_usec
+    samp_t0 = first_ipp * ipp_samp
+    samp_t1 = last_ipp * ipp_samp
+    simulated_signal = np.zeros((samp_t1 - samp_t0,), dtype=dtype)
 
-    tx_start_samp = np.round(tx_start_usec / exp_def.t_samp_usec).astype(np.int64)
-    tx_end_samp = np.round(tx_end_usec / exp_def.t_samp_usec).astype(np.int64)
-    n_tx_samps = tx_end_samp - tx_start_samp
-    tx_select = np.full((ipp_samp,), False, dtype=bool)
-    tx_select[tx_start_samp:tx_end_samp] = True
-
-    code = exp_def.code
-    codes = exp_def.code.shape[0]
-
-    samp_t0 = sim_params.start_time_us * 1e-6 * sample_rate
-    samp_t0 = np.round((samp_t0 // ipp_samp) * ipp_samp).astype(np.int64)
-    samp_t1 = sim_params.end_time_us * 1e-6 * sample_rate
-    samp_t1 = np.round((samp_t1 // ipp_samp) * ipp_samp).astype(np.int64)
-
-    sig_t0 = sim_params.target_start_time_us
-    samp_sig_t0 = sig_t0 * 1e-6 * sample_rate
-    sig_t1 = sim_params.target_end_time_us
-    samp_sig_t1 = sig_t1 * 1e-6 * sample_rate
-
-    sim_pulses = int((samp_t1 - samp_t0) / ipp_samp)
-    simulated_signal = np.empty((samp_t1 - samp_t0,), dtype=dtype)
-
-    rf_writer = None
-    dstdir = None
-    if output_path is not None:
-        output_path = pathlib.Path(output_path)
-        output_path.mkdir(exist_ok=True)
-
-        dstdir = output_path / str(exp_def.rx_channels[0])
-        if dstdir.is_dir() and clobber:
-            logger.info(f"'{dstdir}' exists and clobber is on: removing dir")
-            shutil.rmtree(dstdir)
-        elif dstdir.is_dir():
-            raise FileExistsError(f"Directory '{dstdir}' exists")
-        dstdir.mkdir(exist_ok=False)
-
-        rf_writer = drf.DigitalRFWriter(
-            str(dstdir),  # directory
+    def open_writer(directory: Path) -> drf.DigitalRFWriter:
+        return drf.DigitalRFWriter(
+            str(directory),  # directory
             dtype,  # dtype
             dir_cadence_secs,  # subdir cadence secs    => one dir per hour
             file_cadence_millisecs,  # file cadence millisecs => one file per second
             samp_t0,  # start global index
-            sample_rate,  # sample rate numerator
-            1,  # sample rate denominator
+            1_000_000,  # sample rate numerator
+            int(exp_def.t_samp_usec),  # sample rate denominator
             uuid_str="tbd",
             compression_level=compression_level,
             checksum=False,
@@ -125,69 +107,69 @@ def simulate_drf(
             marching_periods=False,
         )
 
-    t_tx = np.arange(n_tx_samps) / sample_rate
-    for pid in range(sim_pulses):
-        samp0 = pid * ipp_samp + samp_t0
-        signal = np.zeros((ipp_samp,), dtype=dtype)
+    with ExitStack() as writers:
+        rx_writer = tx_writer = None
+        if output_path is not None:
+            output_path = pathlib.Path(output_path)
+            output_path.mkdir(exist_ok=True)
+            rx_directory = output_path / str(rx_channel)
+            pointing_directory = output_path / "pointing"
+            directories = [rx_directory, pointing_directory]
+            if tx_channel is not None and not shared_channel:
+                name = str(tx_channel)
+                if name in ("", ".", "..", "pointing") or Path(name).name != name:
+                    raise ValueError(f"Invalid DRF TX channel name '{name}'")
+                tx_directory = output_path / name
+                directories.append(tx_directory)
+            else:
+                tx_directory = None
+            for directory in directories:
+                if directory.exists() and (not clobber or not directory.is_dir()):
+                    raise FileExistsError(f"Path '{directory}' exists")
+            if clobber:
+                metadata = configparser.ConfigParser()
+                metadata.read(output_path / "metadata.ini")
+                previous_monitor = metadata.get(Metaparam.EXPERIMENT, "tx_channel", fallback="")
+                previous_rx = metadata.get(Metaparam.EXPERIMENT, "rx_channels", fallback="")
+                if (
+                    previous_rx == str([rx_channel])
+                    and previous_monitor not in ("", ".", "..")
+                    and Path(previous_monitor).name == previous_monitor
+                ):
+                    previous_directory = output_path / previous_monitor
+                    if previous_directory not in directories and previous_directory.is_dir():
+                        shutil.rmtree(previous_directory)
+            for directory in directories:
+                if directory.is_dir():
+                    logger.info("Removing existing simulation directory '%s'", directory)
+                    shutil.rmtree(directory)
+                directory.mkdir()
 
-        if sim_params.noise_sigma > 0:
-            signal[rx_select] += noise_generator(
-                sim_params.noise_sigma,
-                (n_rx_samps,),
-                dtype=dtype,
-            )
+            rx_writer = open_writer(rx_directory)
+            writers.callback(rx_writer.close)
+            if tx_directory is not None:
+                tx_writer = open_writer(tx_directory)
+                writers.callback(tx_writer.close)
 
-        tx_wave = waveform_generator(
-            n_tx_samps=n_tx_samps,
-            sample_rate=exp_def.sample_rate,
-            baud_length_sec=exp_def.baud_length_usec * 1e-6,
-            code=code[pid % codes],
-            dtype=dtype,
-        )
-        tx_amp0 = sim_params.tx_amp
-
-        if include_tx_signal:
-            # This assumes rx streches over tx, generalize
-            signal[tx_select] += tx_amp0 * tx_wave
-
-        s0 = samp0 + tx_start_samp
-        s1 = s0 + n_tx_samps
-        t0 = s0 / sample_rate
-        if s0 >= samp_sig_t0 and s1 <= samp_sig_t1:
-            r0 = range_function(np.array([t0], dtype=np.float64))[0]
-            sn0 = snr_function(t0 + t_tx) if snr_function is not None else 1.0
-            rg0 = np.round((r0 / scipy.constants.c) * sample_rate).astype(np.int64)
-            rg_samp0 = rg0 + tx_start_samp
-
-            if rg_samp0 >= rx_start_samp and rg_samp0 <= rx_end_samp:
-                if sim_params.noise_sigma > 0:
-                    amp0 = np.sqrt(sn0 * 2 * sim_params.noise_sigma**2)
-                else:
-                    amp0 = np.sqrt(sn0)
-                ranges = range_function(t0 + t_tx)
-                phase = np.mod(ranges / wavelength, 1) * np.pi * 2
-
-                rx_wave = tx_wave * amp0 * np.exp(1j * phase)
-                signal[rg_samp0 : (rg_samp0 + n_tx_samps)] += rx_wave
-
-                simulated_signal[(pid * ipp_samp) : ((pid + 1) * ipp_samp)] = signal
-
-        if rf_writer:
-            rf_writer.rf_write(signal)
+        with simulation_progress(progress, last_ipp - first_ipp, "Simulating DRF") as progress_bar:
+            for pid in range(first_ipp, last_ipp):
+                offset = (pid - first_ipp) * ipp_samp
+                signal = simulated_signal[offset : offset + ipp_samp]
+                signal[simulator.rx_window] = simulator.record_rx(
+                    pid, sim_params.target_start_time_us, sim_params.target_end_time_us
+                )[0]
+                if shared_channel:
+                    signal += sim_params.tx_amp * simulator.record_tx(pid)
+                if tx_writer is not None:
+                    tx = sim_params.tx_amp * simulator.record_tx(pid)
+                    tx_writer.rf_write(tx.astype(dtype, copy=False))
+                if rx_writer is not None:
+                    rx_writer.rf_write(signal)
+                if progress_bar is not None:
+                    progress_bar.update()
 
     if output_path is not None:
-        # ------------ pointing --------------
-
-        pntdir = output_path / "pointing"
-
-        if pntdir.is_dir() and clobber:
-            logger.info(f"'{pntdir}' exists and clobber is on: removing dir")
-            shutil.rmtree(pntdir)
-        elif pntdir.is_dir():
-            raise FileExistsError(f"Directory '{pntdir}' exists")
-        pntdir.mkdir(exist_ok=False)
-
-        meta_writer = drf.DigitalMetadataWriter(str(pntdir), 3600, 3600, 1, 2, "meta")  # directory
+        meta_writer = drf.DigitalMetadataWriter(str(pointing_directory), 3600, 3600, 1, 2, "meta")
 
         # TODO: fix so that pointing data is correct
         pointing_data = {
@@ -195,13 +177,10 @@ def simulate_drf(
             "elevation": 1,
         }
 
+        tx_start_samp = round(exp_def.t_tx_start_usec / exp_def.t_samp_usec)
         meta_writer.write(tx_start_samp, pointing_data)
 
-        # ------------ Metadata ---------------
-        write_metadata(exp_def, bounds_params, dstdir)
-
-        if rf_writer:
-            rf_writer.close()
+        write_metadata(exp_def, bounds_params, rx_directory)
 
     return simulated_signal
 
@@ -214,6 +193,9 @@ def write_metadata(exp_def: ExpDef, bounds_params: BoundParams, dstdir: Path | N
     bounds = meta[Metaparam.BOUNDS]
 
     for key, value in asdict(exp_def).items():
+        if key == "tx_channel":
+            exp[key] = "" if value is None else str(value)
+            continue
         if key == "name":
             result = re.search(r"^(\D*)(.*)$", value)
             exp[Expparam.NAME] = result.group(1)[:-1] if result else "unknown"
