@@ -90,9 +90,9 @@ int xcorr_echo_search(
     int t_samp_usec,                     // 8 input
     float complex* pows,                 // 9 output
     int* pows_size,                      // 10 size
-    float complex* pows_normalized,      // 11 output
+    float* pows_normalized,              // 11 output
     int* pows_normalized_size,           // 12 size
-    float complex* max_pow_per_doppler,  // 13 output
+    float* max_pow_per_doppler,          // 13 output
     int max_pow_per_doppler_size,        // 14 size
     int* max_pow_ind,                    // 15 output
     int max_pow_ind_size                 // 16 size

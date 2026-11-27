@@ -97,9 +97,9 @@ def load_c_lib() -> ctypes.CDLL:
             ctypes.c_int,  # 8
             nptype(np.complex64, 2, w=True),  # 9
             nptype(np.int32, 1, w=True),  # 10
-            nptype(np.complex64, 2, w=True),  # 11
+            nptype(np.float32, 2, w=True),  # 11
             nptype(np.int32, 1, w=True),  # 12
-            nptype(np.complex64, 1, w=True),  # 13
+            nptype(np.float32, 1, w=True),  # 13
             ctypes.c_int,  # 14
             nptype(np.int32, 1, w=True),  # 15
             ctypes.c_int,  # 16

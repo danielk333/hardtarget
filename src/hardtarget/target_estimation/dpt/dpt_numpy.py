@@ -79,18 +79,15 @@ def fast_dpt_np(
             range_accelerations[index] = pro_params.accelerations[dspec_peak]
             phases[index] = np.angle(ft[spec_peak])
 
-            # Refine acceleration and phase
-            v_index_p = spec_peak
-            if spec_peak < len(pro_params.fft_frequencies) - 1:
-                v_index_p += 1
-            v_index_m = spec_peak
-            if spec_peak > 0:
-                v_index_m = spec_peak - 1
+            # Frequency bounds
+            v_index_p = min(spec_peak + 1, len(pro_params.fft_frequencies) - 1)
+            v_index_m = max(spec_peak - 1, 0)
 
             full_decoded_signal = decoded_signal * np.exp(
                 -1j * np.pi * range_accelerations[index] * full_times**2 / exp_def.wavelength
             )
 
+            # Refine acceleration and phase
             if cfg_params.refine_acceleration:
                 pwr, f_est, a_est, phi_est = dtft_solve_with_acceleration(
                     decoded_signal=full_decoded_signal,

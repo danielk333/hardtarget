@@ -22,7 +22,7 @@ from hardtarget.target_estimation.types import MFOutArgs, TargetEstimationCfgPar
 @pytest.mark.parametrize("exp", [mu_exp, leo_bpark_2_1u])
 def test_decimation(method: AnalysisMethod, impl: Impl, exp: ExpDef):
 
-    if method is AnalysisMethod.echo_search:
+    if method is AnalysisMethod.echo_search and impl == Impl.numpy:
         pytest.skip("TODO: Echo search verification")
 
     start_s = max(exp.t_rx_start_usec, exp.t_tx_end_usec) * 1e-6
@@ -76,7 +76,7 @@ def test_decimation(method: AnalysisMethod, impl: Impl, exp: ExpDef):
         # Echo
         "doppler_freq_min": -25000,
         "doppler_freq_max": 25000,
-        "doppler_freq_step": 1000,
+        "doppler_freq_step": 100,
         "corr_filter_limit": 0.7,
     }
 
@@ -99,6 +99,7 @@ def test_decimation(method: AnalysisMethod, impl: Impl, exp: ExpDef):
         )
         t = np.arange(start_time, end_time, exp.t_ipp_usec * 1e-6)
         object_present = np.logical_and(t >= target_start_time, t <= target_end_time)
+        true_r, true_v = get_true_meas(t)
 
         output_path = Path(tmp_dir) / "analysis"
         res = analyse(
@@ -109,6 +110,26 @@ def test_decimation(method: AnalysisMethod, impl: Impl, exp: ExpDef):
             out: EchoSearchOutArgs
             cfg: EchoSearchCfgParams
             out, exp, cfg, pro = load_analysed_data(data_dir=output_path, method=method)
+
+            assert ((out.max_corr >= cfg.corr_filter_limit) == object_present).all(), (
+                "Object not correlated when present"
+            )
+            dec_range_diff = 2 * pro.decimation * constants.c / exp.sample_rate
+            min_range = true_r - dec_range_diff
+            max_range = true_r + dec_range_diff
+            sample = out.max_corr_delay * pro.decimation + exp.t_rx_start_usec / exp.t_samp_usec
+
+            # TA BORT TX DEN SKA INTE MED, DET ÄR RX SOM SKULLE MED GÖR SAMMA I METECHO
+            ranges = sample * exp.t_samp_usec * 1e-6 * constants.c
+
+            assert np.all(ranges[object_present] >= min_range[object_present]), (
+                "Range is not within the estimated error margin (lower part)"
+            )
+            assert np.all(ranges[object_present] <= max_range[object_present]), (
+                "Range is not within the estimated error margin (upper part)"
+            )
+
+            # Verify correct range from data, correlation and SNR
         else:
             out: MFOutArgs
             cfg: TargetEstimationCfgParams
@@ -119,7 +140,6 @@ def test_decimation(method: AnalysisMethod, impl: Impl, exp: ExpDef):
             )
 
             dec_range_diff = 2 * pro.decimation * constants.c / exp.sample_rate
-            true_r, true_v = get_true_meas(t)
             min_range = true_r - dec_range_diff
             max_range = true_r + dec_range_diff
 
@@ -130,6 +150,7 @@ def test_decimation(method: AnalysisMethod, impl: Impl, exp: ExpDef):
                 "Range is not within the estimated error margin (upper part)"
             )
 
+            # Assert SNR in correct range bin is the highest
             if cfg.refine_doppler or cfg.refine_acceleration:
                 assert np.all(out.range_rates[object_present] == true_v[object_present])
             else:

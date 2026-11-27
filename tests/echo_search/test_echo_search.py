@@ -81,15 +81,15 @@ def test_echo(plot, impl: Impl):
         output_path = Path(temp_dir) / "sim"
         station = Mu()
         measurement_length_us = exp_def.t_ipp_usec * 50
-        target_start_time_us = exp_def.t_ipp_usec * 20
-        target_end_time_us = exp_def.t_ipp_usec * 40
+        target_start_time = exp_def.t_ipp_usec * 20 * 1e-6
+        target_end_time = exp_def.t_ipp_usec * 40 * 1e-6
         simulate_h5(
             output_dir=output_path,
             exp_def=exp_def,
             start_time=dt.datetime.now(),
             end_time=dt.datetime.now() + dt.timedelta(microseconds=measurement_length_us),
-            target_start_time=target_start_time_us,
-            target_end_time=target_end_time_us,
+            target_start_time=target_start_time,
+            target_end_time=target_end_time,
             target_relative_time=True,
             trajectory_function=trajectory_func,
             noise_sigma=0,
@@ -126,9 +126,9 @@ def test_echo(plot, impl: Impl):
         output = hardtarget.load_analysed_data(output_analysis)
         out, exp, _cfg, pro = output
 
-        cohint_timepoints = np.arange(0, measurement_length_us, exp.t_ipp_usec * _cfg.n_ipp)
+        cohint_timepoints = np.arange(0, measurement_length_us * 1e-6, exp.t_ipp_usec * _cfg.n_ipp * 1e-6)
         target_filter = np.logical_and(
-            cohint_timepoints >= target_start_time_us, cohint_timepoints <= target_end_time_us
+            cohint_timepoints >= target_start_time, cohint_timepoints <= target_end_time
         )
         no_target_filter = np.invert(target_filter)
 

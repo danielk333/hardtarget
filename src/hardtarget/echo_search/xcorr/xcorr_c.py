@@ -42,8 +42,8 @@ def xcorr_c(
     out_samples = len(rx_sum) + len(tx_prepared)
 
     correlation = np.zeros([n_doppler, out_samples], dtype=np.complex64)
-    corr_normalized = np.zeros([n_doppler, out_samples], dtype=np.complex64)
-    corr_per_doppler = np.zeros([n_doppler], dtype=np.complex64)
+    corr_normalized = np.zeros([n_doppler, out_samples], dtype=np.float32)
+    corr_per_doppler = np.zeros([n_doppler], dtype=np.float32)
     max_corr_ind = np.zeros([n_doppler], dtype=np.int32)
 
     pows_shape = np.array(correlation.shape, dtype=np.int32)
@@ -56,7 +56,7 @@ def xcorr_c(
         rx_sum.size,  # 4
         pro_params.doppler_frequencies,  # 5
         len(pro_params.doppler_frequencies),  # 6
-        cfg_params.range_gate_step,  # 7
+        int(cfg_params.range_gate_step * pro_params.decimation),  # 7
         int(exp_def.t_samp_usec),  # 8
         correlation,  # 9
         pows_shape,  # 10

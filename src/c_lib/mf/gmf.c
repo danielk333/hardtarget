@@ -147,14 +147,9 @@ int fgmf(
             );
 
             // Doppler brackets
-            int v_ind_p = v_ind;
-            if (v_ind < fft_frequencies_len - 1) {
-                v_ind_p += 1;
-            }
-            int v_ind_m = v_ind;
-            if (v_ind > 0) {
-                v_ind_m -= 1;
-            }
+            int v_ind_p = (v_ind + 1 < fft_frequencies_len - 1) ? (v_ind + 1) : (fft_frequencies_len - 1);
+            int v_ind_m = (v_ind - 1 > 0) ? (v_ind - 1) : 0;
+
             if (refine_acceleration) {
                 // do stuff
             } else if (refine_doppler) {

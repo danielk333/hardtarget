@@ -36,7 +36,7 @@ class EchoSearchVars(NamedTuple):
 
     """
 
-    max_corr: np.complex128 | npt.NDArray[np.complex128]
+    max_corr: np.float32 | npt.NDArray[np.float32]
     max_corr_ind: np.integer | npt.NDArray[np.integer]
     max_corr_delay: np.integer | npt.NDArray[np.integer]
     best_doppler: np.integer | npt.NDArray[np.integer]
@@ -59,7 +59,7 @@ class EchoSearchOutArgs(OutputBase):
 
     """
 
-    max_corr: npt.NDArray[np.complex128]
+    max_corr: npt.NDArray[np.float32]
     max_corr_ind: npt.NDArray[np.integer]
     max_corr_delay: npt.NDArray[np.integer]
     best_doppler: npt.NDArray[np.integer]

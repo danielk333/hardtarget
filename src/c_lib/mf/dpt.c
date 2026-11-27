@@ -119,14 +119,9 @@ int fdpt(
                 decoded_signal, decoded_signal, full_times, range_accelerations[ind], wavelength, tx_len
             );
 
-            int v_ind_p = in_peak;
-            if (in_peak < fft_frequencies_len - 1) {
-                v_ind_p += 1;
-            }
-            int v_ind_m = in_peak;
-            if (in_peak > 0) {
-                v_ind_m -= 1;
-            }
+            // Doppler brackets
+            int v_ind_p = (in_peak + 1 < fft_frequencies_len - 1) ? (in_peak + 1) : (fft_frequencies_len - 1);
+            int v_ind_m = (in_peak - 1 > 0) ? (in_peak - 1) : 0;
 
             if (refine_acceleration) {
                 // do stuff

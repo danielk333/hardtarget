@@ -45,8 +45,8 @@ def get_test_data():
 
     measurement_start = dt.datetime.now()
     measurement_end = measurement_start + dt.timedelta(seconds=1)  # + dt.timedelta(seconds=4)
-    target_start_time_us = 100000  # 1500000
-    target_end_time_us = 200000  # 2000000
+    target_start_time = 0.1
+    target_end_time = 0.2
 
     # Simulate data and write to file
     simulate_h5(
@@ -54,8 +54,8 @@ def get_test_data():
         exp_def=experiment,
         start_time=measurement_start,
         end_time=measurement_end,
-        target_start_time=target_start_time_us,
-        target_end_time=target_end_time_us,
+        target_start_time=target_start_time,
+        target_end_time=target_end_time,
         target_relative_time=True,
         trajectory_function=trajectory_func,
         noise_sigma=0.1,

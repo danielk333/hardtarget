@@ -88,12 +88,8 @@ def fast_gmf_np(
             )
 
             # Frequency bounds
-            v_index_p = v_index
-            if v_index < len(pro_params.fft_frequencies) - 1:
-                v_index_p += 1
-            v_index_m = v_index
-            if v_index > 0:
-                v_index_m = v_index - 1
+            v_index_p = min(v_index + 1, len(pro_params.fft_frequencies) - 1)
+            v_index_m = max(v_index - 1, 0)
 
             if cfg_params.refine_acceleration:
                 # TODO: Refine on full_indices like the other one, completly untested, dont know if
@@ -127,6 +123,7 @@ def fast_gmf_np(
                     ),
                     sample_indices=full_indices,
                 )
+
                 mf_responses[index] = pwr
                 doppler_frequencies[index] = f_est
                 phases[index] = phi_est

@@ -21,28 +21,28 @@ void arange(double start, double end, double step, double* outarray) {
 }
 
 int xcorr_echo_search(
-    float complex* tx,                   // 1 input
-    int tx_len,                          // 2 size
-    float complex* rx,                   // 3 input
-    int rx_len,                          // 4 size
-    int* doppler_frequencies,            // 5 input
-    int doppler_frequencies_len,         // 6 size
-    int range_gate_step,                 // 7 input
-    int t_samp_usec,                     // 8 input
-    float complex* pows,                 // 9 output
-    int* pows_size,                      // 10 size
-    float complex* pows_normalized,      // 11 output
-    int* pows_normalized_size,           // 12 size
-    float complex* max_pow_per_doppler,  // 13 output
-    int max_pow_per_doppler_size,        // 14 size
-    int* max_pow_ind,                    // 15 output
-    int max_pow_ind_size                 // 16 size
+    float complex* tx,             // 1 input
+    int tx_len,                    // 2 size
+    float complex* rx,             // 3 input
+    int rx_len,                    // 4 size
+    int* doppler_frequencies,      // 5 input
+    int doppler_frequencies_len,   // 6 size
+    int range_gate_step,           // 7 input
+    int t_samp_usec,               // 8 input
+    float complex* pows,           // 9 output
+    int* pows_size,                // 10 size
+    float* pows_normalized,        // 11 output
+    int* pows_normalized_size,     // 12 size
+    float* max_pow_per_doppler,    // 13 output
+    int max_pow_per_doppler_size,  // 14 size
+    int* max_pow_ind,              // 15 output
+    int max_pow_ind_size           // 16 size
 
 ) {
     int decoded_size = rx_len + tx_len;
     float complex rx_norm_coefs[decoded_size];
     float complex abs_rx[tx_len];
-    float complex output_power[decoded_size];
+    float output_power[decoded_size];
     float doppler_freq_samp;
     float complex signal_model[tx_len];
     float complex decoded[decoded_size];
@@ -51,8 +51,8 @@ int xcorr_echo_search(
 
     // Setting arrays to zeroes
     memset(pows, (float complex)0, (size_t)(pows_size[0] * pows_size[1]));
-    memset(pows_normalized, (float complex)0, (size_t)(pows_size[0] * pows_size[1]));
-    memset(max_pow_per_doppler, (float complex)0, (size_t)max_pow_per_doppler_size);
+    memset(pows_normalized, (float)0, (size_t)(pows_size[0] * pows_size[1]));
+    memset(max_pow_per_doppler, (float)0, (size_t)max_pow_per_doppler_size);
     memset(max_pow_ind, (int)0, (size_t)max_pow_ind_size);
 
     // Calculate the normalization coefficient with a sliding window of size tx_len
@@ -109,7 +109,7 @@ int xcorr_echo_search(
 
             output_power[j] = power;
 
-            if (cabsf(output_power[j]) > cabsf(max_pow_per_doppler[i])) {
+            if (output_power[j] > max_pow_per_doppler[i]) {
                 max_pow_per_doppler[i] = output_power[j];
                 max_pow_ind[i] = j;
             }
