@@ -38,13 +38,14 @@ x, y = np.meshgrid(distributed_peaks, res_steps)
 
 with tempfile.TemporaryDirectory() as tmp_dir:
     simulation_path = Path(tmp_dir) / "sim_data"
+    ipp_s = exp_def.t_ipp_usec * 1e-6
     simulate_h5(
         output_dir=simulation_path,
         exp_def=exp_def,
-        start_time=0,
-        end_time=exp_def.t_ipp_usec,
-        target_start_time=0,
-        target_end_time=exp_def.t_ipp_usec,
+        start_time=0.0,
+        end_time=ipp_s,
+        target_start_time=0.0,
+        target_end_time=ipp_s,
         trajectory_function=trajectory_func,
         beam=station.beam,
         beam_params=station.beam_parameters,
@@ -58,7 +59,7 @@ with tempfile.TemporaryDirectory() as tmp_dir:
                 config=DOACfgParams(
                     n_ipp=1,
                     min_range_gate=81,
-                    max_range_gate=166,
+                    max_range_gate=-1,
                     elevation_limit=0,
                     resolution=resolution,
                     distributed_peaks=n_peaks,
