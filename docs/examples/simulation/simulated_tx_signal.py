@@ -27,8 +27,7 @@ code = np.array(
 )
 
 
-# Lets say we have a ipp with 56 samples, we want to read all of them and we start at 0. We should then get
-# a signal similar to the one we inserted, but decimated. The source of the signal has a baud length of 12 us,
+# Read the TX interval from sample zero. The source has a baud length of 12 us,
 # but we want to sample the signal at 6 us, thus we will oversample it. On top of that we also include the fir
 # filter to simulate the true sent signal.
 
@@ -81,6 +80,7 @@ axes[0].set_title(f"Simulated TX Signal, subresolution: {example_sub_resolution}
 axes[1].set_xlim((tx_samples * 0.5, tx_samples * 0.5 + baud_length_usec / t_samp_usec * 1.5))
 axes[1].set_title("Window view")
 
+normalization_sub_resolution = 20
 tx = tx_signal_model(
     code=code,
     baud_length_usec=baud_length_usec,
@@ -88,7 +88,7 @@ tx = tx_signal_model(
     start_samp=tx_samples * 0.5,
     ipp_samps=tx_samples * 10,
     read_length=tx_samples * 2,
-    sub_resolution=20,
+    sub_resolution=normalization_sub_resolution,
     filt=fir_filter,
     bandwidth=None,
 )
@@ -99,7 +99,7 @@ for ind in range(tx.shape[1]):
 code_normalization = np.sqrt(np.real(np.sum(tx * np.conj(tx), axis=0)))
 axes[1].plot(np.arange(tx.shape[1]), code_normalization)
 axes[0].legend()
-axes[0].set_title(f"Simulated TX Signal, subresolution: {example_sub_resolution}")
+axes[0].set_title(f"Simulated TX Signal, subresolution: {normalization_sub_resolution}")
 axes[1].set_title("Sub step")
 
 # Model three samples around a rising transition. Coordinates and fitted

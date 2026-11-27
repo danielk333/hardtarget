@@ -3,11 +3,10 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy.interpolate import interp1d
-from scipy.optimize import minimize_scalar
 from tqdm import tqdm
 
 from hardtarget.data_simulation import receiver_chain
+from hardtarget.target_estimation.phase_transition_solvers import fit_transition, phase_transition_model
 
 parser = argparse.ArgumentParser(
     description="Calculate an impulse response from an EISCAT FIR definition file."
@@ -30,19 +29,14 @@ impresp, t0, taps, decimation = receiver_chain.get_impresp(
 )
 
 
-# Work in the causal impulse-response coordinates returned by get_impresp.
-# The same response evaluated one group delay later gives compensated samples.
-dc_gain = np.sum(taps)
-y = np.real(-dc_gain + 2 * np.cumsum(taps))
-n = np.arange(len(y))
-
-f = interp1d(n, y, kind="linear", fill_value=(-1, 1), bounds_error=False)
+response = phase_transition_model(taps, decimation)
+n = np.arange(taps.size)
 
 
-t = np.linspace(0, len(y) - 1, 1000)
+t = np.linspace(n[0], n[-1], 1000)
 fig, ax = plt.subplots()
-ax.plot(t, f(t), "-", c=colors[0], label="Interpolation")
-ax.plot(n, y, "o", c=colors[0], label="Filter output")
+ax.plot(t, response(t / decimation), "-", c=colors[0], label="Interpolation")
+ax.plot(n, response.y, "o", c=colors[0], label="Filter output")
 ax.set(
     xlabel="Sample (@ input sample rate)",
     ylabel="Amplitude",
@@ -55,28 +49,20 @@ plt.show()
 num = 100
 offsets = np.linspace(-1, 1, num)
 
-np.random.seed(124)
+rng = np.random.default_rng(124)
 sig_n = 0.1
 true_offset = 0.4
-samps = np.arange(3)
-xi = sig_n * (np.random.randn(len(samps)) + 1j * np.random.randn(len(samps)))
-f0 = f((samps - true_offset) * decimation)
-syn_data = f0 + xi
-
-
-def fit_transition(offset, points):
-    s = f((samps - offset) * decimation)
-    return np.sum((s - points) ** 2)
-
-
-# we rotate it back to real plane by ~mask samples
-# and y/np.mean(y[~mask]) in real data 
-# but here we assume that is already done
-
-s = np.real(syn_data)
+# Convert samples around the compensated transition to causal coordinates.
+group_delay = (taps.size - 1) / (2 * decimation)
+samples = np.arange(-1, 2) + group_delay
+f0 = response(samples - true_offset)
+# The phase is assumed known, so only the in-phase noise enters the fit.
+syn_data = f0 + rng.normal(scale=sig_n, size=samples.size)
+estimated_offset, _ = fit_transition(syn_data, response, offset_limits, samples)
 
 fig, ax = plt.subplots()
-ax.plot(offsets, np.array([fit_transition(x, s) for x in offsets]))
+objective = np.sum((response(samples[:, None] - offsets) - syn_data[:, None]) ** 2, axis=0)
+ax.plot(offsets, objective)
 ax.axvline(true_offset, c="r", label="True offset")
 ax.set(
     xlabel="Trial offset [samples]",
@@ -86,19 +72,15 @@ ax.set(
 ax.legend()
 ax.grid()
 
-# One can use interpolation as an inverter, but for now we minimize.
-res = minimize_scalar(fit_transition, bounds=offset_limits, args=(s,))
-print(res)
+print(f"True offset {true_offset:.3f}, fitted offset {estimated_offset:.3f} samples")
 
 
 fig, ax = plt.subplots()
-ax.plot(offsets, f((0 - offsets) * decimation), label="Sample -1", c=colors[0])
-ax.plot(offsets, f((1 - offsets) * decimation), label="Sample 0", c=colors[1])
-ax.plot(offsets, f((2 - offsets) * decimation), label="Sample +1", c=colors[2])
-for ind in range(len(samps)):
+for ind, sample in enumerate(samples):
+    ax.plot(offsets, response(sample - offsets), label=f"Sample {ind - 1:+d}", c=colors[ind])
     ax.plot(true_offset, f0[ind], "o", c=colors[ind], label="True offset/signal")
     ax.plot(true_offset, syn_data[ind], "x", c=colors[ind], label="Noisy signal")
-ax.axvline(res.x, c="g", label="Estimated offset")
+ax.axvline(estimated_offset, c="g", label="Estimated offset")
 ax.set(
     xlabel="Transition offset [samples]",
     ylabel="Amplitude",
@@ -113,33 +95,16 @@ def run_est(mc_num, sig_num, true_n, all_samps=True):
     sigs = np.linspace(0.1, 0.5, sig_num)
     true_offsets = np.linspace(*offset_limits, true_n)
     pbar = tqdm(total=sig_num * true_n * mc_num)
-    if all_samps:
-        samps = np.arange(3)
-    else:
-        samps = np.array([1])
-
-    def fit_transition(offset, points):
-        s = f((samps - offset) * decimation)
-        return np.sum((s - points) ** 2)
+    fit_samples = samples if all_samps else samples[1:2]
 
     res_mat = np.full((len(sigs), true_n), np.nan, dtype=np.float64)
     for si, sig_n in enumerate(sigs):
         est_offset = np.empty((true_n, mc_num), dtype=np.float64)
         for ind, true_offset in enumerate(true_offsets):
+            clean = response(fit_samples - true_offset)
             for mci in range(mc_num):
-                xi = sig_n * (
-                    np.random.randn(len(samps))
-                    + 1j * np.random.randn(len(samps))
-                )
-                f0 = f((samps - true_offset) * decimation)
-                syn_data = f0 + xi
-                s = np.real(syn_data)
-                res = minimize_scalar(
-                    fit_transition,
-                    bounds=offset_limits,
-                    args=(s,),
-                )
-                est_offset[ind, mci] = res.x
+                points = clean + rng.normal(scale=sig_n, size=fit_samples.size)
+                est_offset[ind, mci], _ = fit_transition(points, response, offset_limits, fit_samples)
                 pbar.update()
 
         res_mat[si, :] = np.mean(np.abs(est_offset - true_offsets[:, None]), axis=1)

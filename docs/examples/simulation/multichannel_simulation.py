@@ -70,23 +70,28 @@ def trajectory_func(t: npt.NDArray) -> tuple[npt.NDArray, npt.NDArray]:
 
 # ## Simulate the experiment with the MU radars beam.
 # ---
+# The simulator uses the receiver chain in the experiment definition.
+# Pass receiver_chain="none" to sample directly at the recorded rate.
 
 output_path = Path(temp_dir.name) / "sim"
 station = Mu()
-target_start_time_us = 350000
-target_end_time_us = 600000
+measurement_start = dt.datetime.now(dt.timezone.utc)
+target_start_s = 0.35
+target_end_s = 0.60
 simulate_h5(
     output_dir=output_path,
     exp_def=exp_def,
-    start_time=dt.datetime.now(),
-    end_time=dt.datetime.now() + dt.timedelta(seconds=1),
-    target_start_time=target_start_time_us,
-    target_end_time=target_end_time_us,
+    start_time=measurement_start,
+    end_time=measurement_start + dt.timedelta(seconds=1),
+    target_start_time=target_start_s,
+    target_end_time=target_end_s,
     target_relative_time=True,
     trajectory_function=trajectory_func,
     noise_sigma=0,
     beam=station.beam,
     beam_params=station.beam_parameters,
+    include_tx_signal=False,
+    progress=True,
 )
 
 # ## Visualise the Raw data
@@ -98,7 +103,8 @@ fig, ax = plt.subplots(2)
 data = np.zeros(data_loader.read(1).shape, dtype=np.complex128)
 for c in exp_def.rx_channels:
     data += data_loader.read(c)
-ax[0].plot(data)
+ax[0].plot(abs(data))
+ax[0].set(xlabel="Sample", ylabel="Voltage magnitude")
 ax[1], handles = rti(
     ax[1],
     data_loader=data_loader,
