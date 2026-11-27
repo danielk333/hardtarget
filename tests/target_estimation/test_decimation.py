@@ -6,11 +6,12 @@ import numpy.typing as npt
 import pytest
 from radardef.radar_stations.eiscat.experiments.leo_bpark import leo_bpark_2_1u
 from radardef.radar_stations.mu.experiments import mu_exp
-from radardef.types.types import ExpDef
+from radardef.types import BoundParams, ExpDef
 from scipy import constants
 
 from hardtarget.analyse import analyse
 from hardtarget.constants import AnalysisMethod, Impl
+from hardtarget.data_simulation import DRFSimParams, simulate_drf
 from hardtarget.data_simulation.simulate_h5 import simulate_h5
 from hardtarget.echo_search.types import EchoSearchCfgParams, EchoSearchOutArgs
 from hardtarget.plotting.load_data import load_analysed_data
@@ -81,29 +82,59 @@ def test_decimation(method: AnalysisMethod, impl: Impl, exp: ExpDef):
     }
 
     with tempfile.TemporaryDirectory() as tmp_dir:
-        data_path = Path(tmp_dir) / "sim_data"
-        # Object visible for two ipps
-        start_time = 0 * 1e-6
-        end_time = exp.t_ipp_usec * 5 * 1e-6
-        target_start_time = exp.t_ipp_usec * 1e-6
-        target_end_time = exp.t_ipp_usec * 3 * 1e-6
-        simulate_h5(
-            output_dir=data_path,
-            exp_def=exp,
-            start_time=start_time,
-            end_time=end_time,
-            target_start_time=target_start_time,
-            target_end_time=target_end_time,
-            trajectory_function=traj_func,
-            noise_sigma=1,
-        )
-        t = np.arange(start_time, end_time, exp.t_ipp_usec * 1e-6)
-        object_present = np.logical_and(t >= target_start_time, t <= target_end_time)
+        end_usec = 5 * exp.t_ipp_usec
+        target_start_usec = exp.t_ipp_usec
+        target_end_usec = 3 * exp.t_ipp_usec
+
+        # Use a strong echo to test decimation independently of detection near threshold.
+        def snr_function(_):
+            return 100.0
+
+        if exp is mu_exp:
+            data_path = Path(tmp_dir) / "sim_data"
+            simulate_h5(
+                output_dir=data_path,
+                exp_def=exp,
+                start_time=0.0,
+                end_time=end_usec * 1e-6,
+                target_start_time=target_start_usec * 1e-6,
+                target_end_time=target_end_usec * 1e-6,
+                trajectory_function=traj_func,
+                noise_sigma=1,
+                snr_function=snr_function,
+            )
+        else:
+            # EISCAT's named channel is stored in Digital RF.
+            data_path = Path(tmp_dir) / "sim_data.drf"
+            simulate_drf(
+                output_path=data_path,
+                exp_def=exp,
+                bounds_params=BoundParams(ts_end_usec=end_usec),
+                range_function=lambda t: traj_func(t)[0],
+                sim_params=DRFSimParams(
+                    end_time_us=end_usec,
+                    target_start_time_us=target_start_usec,
+                    target_end_time_us=target_end_usec,
+                    noise_sigma=1,
+                ),
+                snr_function=snr_function,
+                include_tx_signal=False,
+                dtype=np.complex64,
+                file_cadence_millisecs=end_usec // 1000,
+            )
+        t_usec = np.arange(0, end_usec, exp.t_ipp_usec)
+        t = t_usec * 1e-6
+        object_present = (target_start_usec <= t_usec) & (t_usec < target_end_usec)
         true_r, true_v = get_true_meas(t)
 
         output_path = Path(tmp_dir) / "analysis"
-        res = analyse(
-            data=data_path, exp_def=exp, config=config, method=method, implementation=impl, output=output_path
+        analyse(
+            data=data_path,
+            exp_def=exp,
+            config=config,
+            method=method,
+            implementation=impl,
+            output=output_path,
         )
 
         if method is AnalysisMethod.echo_search:
@@ -117,8 +148,7 @@ def test_decimation(method: AnalysisMethod, impl: Impl, exp: ExpDef):
             dec_range_diff = 2 * pro.decimation * constants.c / exp.sample_rate
             min_range = true_r - dec_range_diff
             max_range = true_r + dec_range_diff
-            sample = out.max_corr_delay * pro.decimation + exp.t_rx_start_usec / exp.t_samp_usec
-
+            sample = out.max_corr_delay * pro.decimation + pro.range_gates[0]
             # TA BORT TX DEN SKA INTE MED, DET ÄR RX SOM SKULLE MED GÖR SAMMA I METECHO
             ranges = sample * exp.t_samp_usec * 1e-6 * constants.c
 

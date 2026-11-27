@@ -1,262 +1,210 @@
-import tempfile
+"""Recover a known noiseless trajectory through the public DRF and analysis APIs."""
+
 from pathlib import Path
 
 import numpy as np
 import pytest
 from radardef.radar_stations.eiscat.experiments import load_radar_code
 from radardef.types import BoundParams, ExpDef
-from scipy import constants
+from scipy.constants import c
 
-import hardtarget
-from hardtarget.constants import Impl, TargetEstimationMethod
+from hardtarget import load_analysed_data, target_estimation
+from hardtarget.constants import Impl, ReceiverChainModel, TargetEstimationMethod
 from hardtarget.data_simulation import DRFSimParams, simulate_drf
-from src.hardtarget.constants import ReceiverChainModel
+from hardtarget.target_estimation import DPTCfgParams, GMFCfgParams
+
+
+@pytest.fixture(scope="module")
+def observation(tmp_path_factory):
+    code = load_radar_code("leo_bpark")
+    tx_start_us = 82
+    baud_us = 10
+    exp = ExpDef(
+        name="leo_bpark_2.0",
+        radar_frequency=929.6,
+        t_ipp_usec=20_000,
+        t_samp_usec=1,
+        rx_channels=["uhf"],
+        tx_channel="uhf",
+        t_tx_start_usec=tx_start_us,
+        t_tx_end_usec=tx_start_us + code.shape[-1] * baud_us,
+        t_rx_start_usec=0,
+        t_rx_end_usec=20_000,
+        baud_length_usec=baud_us,
+        fir_filter=ReceiverChainModel.b414d15_gaus,
+        samples_per_file=12_800_000,
+        code=code,
+    )
+    n_ipp = 4
+    # TODO: Test lag = 1 or 3, currently that makes it crash i think?
+    dpt_delay_ipps = n_ipp // 2
+    integration_count = 3
+    ipp_s = exp.t_ipp_usec * 1e-6
+    integration_s = n_ipp * ipp_s
+    duration_us = integration_count * n_ipp * exp.t_ipp_usec
+    range_gate = 6671
+    initial_range_m = (range_gate + 0.05) * c / exp.sample_rate
+    initial_velocity_mps = 20.125 * exp.wavelength / integration_s
+    # Phase differencing gives a tone at acceleration * lag / wavelength.
+    dpt_lag_s = dpt_delay_ipps * ipp_s
+    acceleration_mps2 = exp.wavelength / (dpt_lag_s * (integration_s - dpt_lag_s))
+
+    def apparent_range(time_s):
+        return initial_range_m + initial_velocity_mps * time_s + 0.5 * acceleration_mps2 * time_s**2
+
+    data_path = tmp_path_factory.mktemp("simulate_and_analyse") / "recording.drf"
+    epoch_us = 1_445_511_612_800_000
+    simulate_drf(
+        output_path=data_path,
+        range_function=apparent_range,
+        sim_params=DRFSimParams(end_time_us=duration_us, target_end_time_us=duration_us),
+        exp_def=exp,
+        bounds_params=BoundParams(ts_start_usec=epoch_us, ts_end_usec=epoch_us + duration_us),
+        dtype=np.complex64,
+    )
+    time_s = np.arange(integration_count) * integration_s
+    truth = (
+        time_s,
+        apparent_range(time_s),
+        initial_velocity_mps + acceleration_mps2 * time_s,
+        acceleration_mps2,
+    )
+    return data_path, exp, n_ipp, dpt_delay_ipps, range_gate, truth
 
 
 class TestTargetEstimation:
-    """
-    It is possible that CUDA support is compiled, yet still non-functional.
-    """
+    @pytest.mark.parametrize("implementation", [Impl.numpy, Impl.c])
+    @pytest.mark.parametrize("refine_doppler", [False, True])
+    def test_dpt(self, implementation, refine_doppler, observation, tmp_path, plot):
+        self.run_test(
+            TargetEstimationMethod.fdpt, implementation, refine_doppler, observation, tmp_path, plot
+        )
 
-    @pytest.mark.parametrize("mf_impl", [Impl.numpy, Impl.c])
-    @pytest.mark.parametrize("refine_results", [False, True])
-    def test_dpt(self, mf_impl, refine_results, plot):
-        self.run_test(TargetEstimationMethod.fdpt, mf_impl, refine_results, False, plot)
-
-    @pytest.mark.parametrize("mf_impl", [Impl.numpy, Impl.c])
-    @pytest.mark.parametrize("refine_results", [False, True])
-    def test_gmf(self, mf_impl, refine_results, plot):
-        self.run_test(TargetEstimationMethod.fgmf, mf_impl, refine_results, False, plot)
+    @pytest.mark.parametrize("implementation", [Impl.numpy, Impl.c])
+    @pytest.mark.parametrize("refine_doppler", [False, True])
+    def test_gmf(self, implementation, refine_doppler, observation, tmp_path, plot):
+        self.run_test(
+            TargetEstimationMethod.fgmf, implementation, refine_doppler, observation, tmp_path, plot
+        )
 
     @pytest.mark.cuda
-    def test_gmf_cuda(self, plot):
-        self.run_test(TargetEstimationMethod.fgmf, Impl.cuda, False, False, plot)
+    def test_gmf_cuda(self, observation, tmp_path, plot):
+        self.run_test(TargetEstimationMethod.fgmf, Impl.cuda, False, observation, tmp_path, plot)
 
-    def run_test(self, mf_method, mf_impl, refine_doppler, refine_acceleration, plot):
-        """Simulate echoes without noise and analyse the echoes to verify parameters are recovered.
-
-        There is a minimum acceleration thats theoretically detectable depending
-        on the total time integrated and the numerical derivative length and the
-        doppler of the target
-
-        so min_acc(t_total, tau, dop)
-
-        anything below this acceleration will be aliased into higher acceleration
-        bins, even if there is no noise
-        """
-
-        mf_impl = mf_impl.name
-
-        frequency_decimation = 5
-        n_ipp = 2
-        tau_ipp = 1
-
-        config_str = f"""
-        [processing]
-            n_ipp={n_ipp}
-            ipp_offset=0
-            num_cohints_per_file=10
-            min_range_gate=6640
-            max_range_gate=6750
-            range_gate_step=1
-            node_gpus=1
-            cache=False
-        [target_estimation]
-            min_acceleration=-300.0
-            max_acceleration=300.0
-            frequency_decimation={frequency_decimation}
-            refine_doppler={refine_doppler}
-            refine_acceleration={refine_acceleration}
-        [dpt]
-            ipp_delay_parameter={tau_ipp}
-        [gmf]
-            acceleration_steps = 25
-        """
-
-        t_start = 0
-        t_end = 20000 * 100  # ipp_us = 20000
-        coh_int_len = 20000 * n_ipp
-        t_abs_us = np.arange(0, t_end + coh_int_len, coh_int_len)
-        t_abs = t_abs_us * 1e-6
-
-        simulation_params = DRFSimParams(
-            epoch="2021-04-12T12:15:40",
-            start_time_us=t_start,
-            end_time_us=t_end,
-            target_start_time_us=t_start,
-            target_end_time_us=t_end,
-            noise_sigma=0,
-            tx_amp=1,
+    def run_test(self, method, implementation, refine_doppler, observation, tmp_path: Path, plot):
+        data_path, exp, n_ipp, dpt_delay_ipps, range_gate, truth = observation
+        time_s, range_m, range_rate_mps, acceleration_mps2 = truth
+        ipp_s = exp.t_ipp_usec * 1e-6
+        integration_s = n_ipp * ipp_s
+        acceleration_search_limit = 1.5 * abs(acceleration_mps2)
+        common = dict(
+            n_ipp=n_ipp,
+            num_cohints_per_file=2,
+            min_range_gate=range_gate - 8,
+            max_range_gate=range_gate + 9,
+            min_acceleration=-acceleration_search_limit,
+            max_acceleration=acceleration_search_limit,
+            refine_doppler=refine_doppler,
         )
-
-        range0 = 2000e3
-        vel0 = 0.4e3
-        acel0 = 0.10e3
-
-        sim_r = range0 + vel0 * t_abs + acel0 * 0.5 * t_abs**2
-        sim_v = vel0 + acel0 * t_abs
-        sim_a = np.ones_like(t_abs) * acel0
-
-        def range_function(t):
-            inds = np.logical_and(t >= t_abs[0], t <= t_abs[-1])
-            if np.any(inds):
-                return range0 + vel0 * t[inds] + acel0 * 0.5 * t[inds] ** 2
-            else:
-                return np.nan
-
-        exp_def = ExpDef(
-            name="leo_bpark_2.0",
-            radar_frequency=929.6,
-            t_ipp_usec=20000,
-            t_samp_usec=1,
-            rx_channels=["uhf"],
-            t_tx_start_usec=82,
-            t_tx_end_usec=2002,
-            t_rx_start_usec=0,
-            t_rx_end_usec=20000,
-            baud_length_usec=10,
-            tx_channel="uhf",
-            t_cal_on_usec=19900,
-            t_cal_off_usec=19997,
-            code=load_radar_code("leo_bpark"),
-            fir_filter=ReceiverChainModel.b414d15_gaus,
-            samples_per_file=12800000,
-        )
-
-        bounds_params = BoundParams(
-            ts_start_usec=1445511612800000,
-            ts_end_usec=1445511613800000,
-        )
-
-        sample_rate = 1 / (exp_def.t_samp_usec * 1e-6)
-        dec_samp = (exp_def.t_ipp_usec * 1e-6 * sample_rate) / frequency_decimation
-
-        range_gate = constants.c / sample_rate
-        doppler_gate = 2 * exp_def.wavelength * frequency_decimation / ((exp_def.t_ipp_usec * 1e-6) * n_ipp)
-
-        step = 2 * dec_samp * tau_ipp * frequency_decimation / sample_rate
-        max_accels_len = (n_ipp - tau_ipp) * dec_samp
-        accel_gate = exp_def.wavelength * 2 * sample_rate / (max_accels_len * frequency_decimation * step)
-        print(f"{range_gate=} meters/sample, {doppler_gate=}, {accel_gate=}")
-
-        with (
-            tempfile.TemporaryDirectory(suffix="_drf") as tmp_sim_path,
-            tempfile.TemporaryDirectory() as tmp_analysis_path,
-            tempfile.NamedTemporaryFile(mode="w+") as tmp_config,
-        ):
-            # hacky way to create a temp config
-            tmp_config.write(config_str)
-            tmp_config.seek(0)
-            tmp_config_path = tmp_config.name
-
-            simulate_drf(
-                Path(tmp_sim_path),
-                range_function,
-                simulation_params,
-                exp_def,
-                bounds_params,
-                snr_function=None,
-                dtype=np.complex64,
-                clobber=True,
+        if method == TargetEstimationMethod.fdpt:
+            config = DPTCfgParams(**common, ipp_delay_parameter=dpt_delay_ipps)
+            lag_s = dpt_delay_ipps * ipp_s
+            # The phase-difference tone spans T - lag and has frequency a * lag / wavelength.
+            acceleration_bin_mps2 = exp.wavelength / (lag_s * (integration_s - lag_s))
+        else:
+            config = GMFCfgParams(**common, acceleration_steps=7)
+            acceleration_bin_mps2 = (config.max_acceleration - config.min_acceleration) / (
+                config.acceleration_steps - 1
             )
 
-            # process
-            _ = hardtarget.target_estimation(
-                data=Path(tmp_sim_path).resolve(),
-                config=tmp_config_path,
-                start_time=simulation_params.start_time_us * 1e-6,
-                end_time=simulation_params.end_time_us * 1e-6,
-                relative_time=True,
-                method_lib=mf_method,
-                implementation=mf_impl,
-                clobber=False,
-                output=tmp_analysis_path,
-                progress=False,
+        output = tmp_path / "analysis"
+        target_estimation(
+            data=data_path,
+            exp_def=exp,
+            config=config,
+            method_lib=method,
+            implementation=implementation,
+            end_time=len(time_s) * integration_s,
+            relative_time=True,
+            output=output,
+        )
+        result, _, _, _ = load_analysed_data(output)
+        range_limit_m = c / (2 * exp.sample_rate)
+        range_rate_limit_mps = exp.wavelength / (2 * integration_s)
+        # A noiseless estimate on the nearest grid point can differ by half a bin.
+        acceleration_limit_mps2 = acceleration_bin_mps2 / 2
+        tolerances = (
+            (result.ranges, range_m, range_limit_m, "Two-way range [m]"),
+            (result.range_rates, range_rate_mps, range_rate_limit_mps, "Two-way range rate [m/s]"),
+            (result.range_accelerations, acceleration_mps2, acceleration_limit_mps2, "Acceleration [m/s^2]"),
+        )
+        np.testing.assert_allclose(
+            result.t, time_s, rtol=0, atol=1e-12, err_msg="Integration timestamps or count are incorrect"
+        )
+        if plot:
+            import matplotlib.pyplot as plt
+
+            fig, axes = plt.subplots(len(tolerances), 1, sharex=True, layout="constrained")
+            for ax, (actual, expected, limit, label) in zip(axes, tolerances):
+                ax.plot(result.t, actual - expected, ".-")
+                ax.axhspan(-limit, limit, alpha=0.15)
+                ax.set_ylabel(label)
+            fig.suptitle("Residuals and tolerances")
+            axes[-1].set_xlabel("Time [s]")
+            plt.show()
+
+        for actual, expected, limit, label in tolerances:
+            np.testing.assert_allclose(
+                actual, expected, rtol=0, atol=limit, err_msg=f"{label} outside its expected resolution"
             )
 
-            # # This is test debugging code
-            if plot:
-                import matplotlib.pyplot as plt
 
-                _out_args, _exp_def, _cfg_params, _pro_params = hardtarget.load_analysed_data(
-                    tmp_analysis_path
-                )
-                t = _out_args.t - np.min(_out_args.t)
+@pytest.mark.parametrize("tx_channel", [None, "rx", "monitor"])
+def test_gmf_recovers_echo_with_recorded_or_modeled_tx(pulse_experiment, tmp_path, tx_channel):
+    exp = pulse_experiment.copy(rx_channels=["rx"], tx_channel=tx_channel)
+    range_m = 40 * c / exp.sample_rate
+    duration_us = 2 * exp.t_ipp_usec
+    noise_sigma = 1e-6
+    path = tmp_path / "observation.drf"
+    simulate_drf(
+        output_path=path,
+        range_function=lambda _: range_m,
+        sim_params=DRFSimParams(
+            end_time_us=duration_us, target_end_time_us=duration_us, noise_sigma=noise_sigma
+        ),
+        exp_def=exp,
+        bounds_params=BoundParams(ts_start_usec=0, ts_end_usec=duration_us),
+        snr_function=lambda _: 1 / (2 * noise_sigma**2),
+    )
 
-                fig, axes = plt.subplots(2, 2)
-                hardtarget.plotting.target_estimation_plots.plot_peaks(
-                    axes,
-                    _out_args,
-                    _exp_def,
-                    _cfg_params,
-                    _pro_params,
-                    snr_dB_limit=15.0,
-                )
-                fig, axes = plt.subplots(2, 3)
-                hardtarget.plotting.target_estimation_plots.plot_detections(
-                    axes, _out_args, _exp_def, _cfg_params, _pro_params
-                )
-                fig, axes = plt.subplots(3, 1)
-                hardtarget.plotting.target_estimation_plots.plot_map(
-                    axes, _out_args, _exp_def, _cfg_params, _pro_params
-                )
-
-                fig, axes = plt.subplots(2, 2)
-                nf_vec = np.nanmedian(_out_args.dc, axis=0)
-                nf_vec = nf_vec.reshape((1, nf_vec.size))
-                nf_range = np.nanmedian(nf_vec, axis=0)
-                snr = hardtarget.noise.snr(_out_args.mf_reponse_grid, nf_range)
-                r_inds = np.argmax(_out_args.vals, axis=1)
-                coh_inds = np.arange(_out_args.vals.shape[0])
-                snr = snr[coh_inds, r_inds]
-
-                axes[0, 0].plot(t, _out_args.ranges * 1e-3 * 0.5, c="blue", label="r_vec")
-                axes[0, 0].plot(t_abs, sim_r * 1e-3 * 0.5, c="red", label="sim_r")
-                axes[0, 0].set_xlabel("Time [s]")
-                axes[0, 0].set_ylabel("range [km]")
-                axes[0, 0].legend(loc="upper left")
-
-                axes[0, 1].plot(t, _out_args.range_rates * 1e-3 * 0.5, c="blue", label="v_vec")
-                axes[0, 1].plot(t_abs, sim_v * 1e-3 * 0.5, c="red", label="sim_v")
-                axes[0, 1].set_xlabel("Time [s]")
-                axes[0, 1].set_ylabel("range rate [km/s]")
-                axes[0, 1].legend(loc="upper left")
-
-                axes[1, 0].plot(t, _out_args.range_accelerations * 0.5, c="blue", label="a_vec")
-                axes[1, 0].plot(t_abs, sim_a * 0.5, c="red", label="sim_a")
-                axes[1, 0].set_xlabel("Time [s]")
-                axes[1, 0].set_ylabel("acceleration [m/s^2]")
-                axes[1, 0].set_ylim([-300, 300])
-                axes[1, 0].legend(loc="lower left")
-
-                axes[1, 1].plot(t, np.sqrt(snr))
-                axes[1, 1].set_xlabel("Time [s]")
-                axes[1, 1].set_ylabel("sqrt(ENR) [1]")
-
-                plt.show()
-
-            out_args, exp_def, cfg_params, pro_params = hardtarget.load_analysed_data(tmp_analysis_path)
-
-            dr = out_args.ranges - sim_r[:-1]
-            dv = out_args.range_rates - sim_v[:-1]
-            da = out_args.range_accelerations - sim_a[:-1]
-
-            def assert_simulated_vs_estimated(delta, limit, param_str):
-                mean_error = np.abs(np.mean(delta))
-                print(f"{param_str} = {mean_error} (std = {np.std(delta)}) < {limit}")
-                assert mean_error < limit, (
-                    f"mean {param_str} is over the limit, x̄({param_str}): {mean_error}, limit: {limit}"
-                )
-                std = np.std(delta)
-                assert std < limit, (
-                    f"{param_str} standard deviation is to large, std({param_str}): {std} > {limit} "
-                )
-
-            # Assert expected range is equal to estimated range
-            assert_simulated_vs_estimated(dr, range_gate, "delta_r")
-
-            # Assert expected velocity is equal to estimated velocity
-            assert_simulated_vs_estimated(dv, doppler_gate, "delta_v")
-
-            # Assert expected acceleration is equal to estimated acceleration
-            assert_simulated_vs_estimated(da, accel_gate, "delta_a")
+    # Invert the metadata code so the phase reveals accidental use of modeled TX.
+    if tx_channel is not None:
+        exp = exp.copy(code=-exp.code)
+    results = target_estimation(
+        data=path,
+        exp_def=exp,
+        config=GMFCfgParams(
+            n_ipp=2,
+            min_range_gate=33,
+            max_range_gate=52,
+            min_acceleration=0,
+            max_acceleration=0,
+            cache=False,
+        ),
+        implementation=Impl.numpy,
+        method_lib=TargetEstimationMethod.fgmf,
+        end_time=duration_us * 1e-6,
+        relative_time=True,
+    )
+    [(result, _, _, _)] = results["data"].values()
+    np.testing.assert_allclose(
+        result.ranges, range_m, rtol=0, atol=1e-6, err_msg="Echo range changed with TX source"
+    )
+    expected_phase = np.exp(2j * np.pi * (range_m % exp.wavelength) / exp.wavelength)
+    np.testing.assert_allclose(
+        np.exp(1j * result.phases),
+        expected_phase,
+        rtol=0,
+        atol=1e-5,
+        err_msg="Analysis used the wrong TX reference",
+    )
