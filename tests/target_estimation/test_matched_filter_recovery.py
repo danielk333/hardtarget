@@ -51,6 +51,10 @@ RECEIVERS = [
     ReceiverChainModel.triangular_fir,
 ]
 NOISE_IPPS = 128
+GAUSSIAN_GATE_HALF_WIDTHS = [
+    pytest.param(0, id="single_gate"),
+    pytest.param(CODE.size * SAMPLES_PER_BAUD // 2, id="wide_search"),
+]
 
 
 def _experiment(receiver_model: ReceiverChainModel = ReceiverChainModel.none) -> ExpDef:
@@ -176,15 +180,16 @@ def test_file_offset_preserves_integration_timestamps_and_bounds() -> None:
     )
 
 
-def _gaussian_recovery(implementation: Impl, modeled_tx: bool, amplitude: float, sigma: float) -> MFOutArgs:
+def _gaussian_recovery(
+    implementation: Impl, modeled_tx: bool, amplitude: float, sigma: float, range_gate_half_width: int
+) -> MFOutArgs:
     """Process independent noisy echoes, with an exact TX reference and known range"""
     exp = _experiment()
     pulse_samples = CODE.size * SAMPLES_PER_BAUD
-    # the stationary echo lies exactly on a range gate and doppler bin. To test snr/noise we
-    # only process one range
+    # Keep the echo on the same range gate and Doppler bin for both search spans.
     cfg = _config(exp, PROPAGATION_SAMPLES).copy(
-        min_range_gate=PROPAGATION_SAMPLES,
-        max_range_gate=PROPAGATION_SAMPLES + 1,
+        min_range_gate=PROPAGATION_SAMPLES - range_gate_half_width,
+        max_range_gate=PROPAGATION_SAMPLES + range_gate_half_width + 1,
         tx_signal_model=modeled_tx,
         refine_doppler=False,
         num_cohints_per_file=NOISE_IPPS,
@@ -271,8 +276,11 @@ def test_noiseless_normalized_cross_correlation(
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
 @pytest.mark.parametrize("modeled_tx", [False, True], ids=["observed_tx", "modeled_tx"])
+@pytest.mark.parametrize("range_gate_half_width", GAUSSIAN_GATE_HALF_WIDTHS)
 @pytest.mark.parametrize("sigma", [0.1, 0.2])
-def test_gaussian_noise_power(implementation: Impl, modeled_tx: bool, sigma: float) -> None:
+def test_gaussian_noise_power(
+    implementation: Impl, modeled_tx: bool, sigma: float, range_gate_half_width: int
+) -> None:
     # sigma is the standard deviation of EACH quadrature (units: ADC-normalized volts usually)
     expected_noise_power = 2 * sigma**2
     pulse_samples = CODE.size * SAMPLES_PER_BAUD
@@ -280,15 +288,18 @@ def test_gaussian_noise_power(implementation: Impl, modeled_tx: bool, sigma: flo
     # conservative tolerance based on number of input samples
     noise_rtol = 8 / np.sqrt(NOISE_IPPS * pulse_samples)
 
-    out = _gaussian_recovery(implementation, modeled_tx, amplitude=0.0, sigma=sigma)
+    out = _gaussian_recovery(
+        implementation, modeled_tx, amplitude=0.0, sigma=sigma, range_gate_half_width=range_gate_half_width
+    )
     assert np.mean(out.noise_power_grid) == pytest.approx(expected_noise_power, rel=noise_rtol)
 
 
 @pytest.mark.parametrize("implementation", IMPLEMENTATIONS)
 @pytest.mark.parametrize("modeled_tx", [False, True], ids=["observed_tx", "modeled_tx"])
+@pytest.mark.parametrize("range_gate_half_width", GAUSSIAN_GATE_HALF_WIDTHS)
 @pytest.mark.parametrize("amplitude, sigma", [(1.0, 0.1), (2.0, 0.1), (1.0, 0.2)])
 def test_gaussian_echo_power_recovery(
-    implementation: Impl, modeled_tx: bool, amplitude: float, sigma: float
+    implementation: Impl, modeled_tx: bool, amplitude: float, sigma: float, range_gate_half_width: int
 ) -> None:
     pulse_samples = CODE.size * SAMPLES_PER_BAUD
     expected_noise_power = 2 * sigma**2
@@ -305,7 +316,7 @@ def test_gaussian_echo_power_recovery(
     amplitude_atol = 6 * power_sem / (2 * pulse_samples * amplitude)
     snr_rtol = noise_rtol + 6 * power_sem / expected_signal_power
 
-    out = _gaussian_recovery(implementation, modeled_tx, amplitude, sigma)
+    out = _gaussian_recovery(implementation, modeled_tx, amplitude, sigma, range_gate_half_width)
     assert np.mean(out.noise_power_grid) == pytest.approx(expected_noise_power, rel=noise_rtol)
 
     # use the KNOWN injected noise power so a noise-estimator error cannot
@@ -315,6 +326,187 @@ def test_gaussian_echo_power_recovery(
     assert recovered_amplitude == pytest.approx(amplitude, abs=amplitude_atol)
 
     assert np.mean(out.snr) == pytest.approx(expected_snr, rel=snr_rtol)
+
+
+@pytest.mark.parametrize("process_type, config_type", ESTIMATORS, ids=["gmf", "dpt"])
+def test_noise_and_snr_align_with_stepped_range_gates(process_type, config_type) -> None:
+    """Return one local noise estimate per searched gate, including at both RX block edges.
+
+    The sparse search spans two noise levels. Strong noise outside the selected
+    RX block must stay out of the estimates. The echo uses the higher noise level.
+    """
+    _check_fast_time_noise_and_snr(
+        process_type,
+        config_type,
+        search_gates=range(320, 2881, 8),
+        background_gates=(320, 960, 2240, 2880),
+        echoes={1600: 2.0},
+        noise_window_scale=2.0,
+    )
+
+
+@pytest.mark.parametrize("process_type, config_type", ESTIMATORS, ids=["gmf", "dpt"])
+def test_noise_estimation_excludes_multiple_echoes(process_type, config_type) -> None:
+    """Exclude both above-threshold echoes from a window that covers both pulses.
+
+    The echoes occupy distinct gates in a contiguous search. The noise estimate
+    at the nearby background gate is sensitive to either echo leaking through.
+    """
+    _check_fast_time_noise_and_snr(
+        process_type,
+        config_type,
+        search_gates=range(300, 1001),
+        background_gates=(480,),
+        echoes={500: 0.75, 660: 2.0},
+        noise_window_scale=3.0,
+    )
+
+
+def _check_fast_time_noise_and_snr(
+    process_type,
+    config_type,
+    search_gates: range,
+    background_gates: tuple[int, ...],
+    echoes: dict[int, float],
+    noise_window_scale: float,
+) -> None:
+    exp = _experiment()
+    n_ipp = 2
+    n_trials = 32
+    pulse_samples = CODE.size * SAMPLES_PER_BAUD
+    noise_window_samples = int(noise_window_scale * n_ipp * pulse_samples)
+    rx_start = TX_START_SAMPLES + search_gates.start
+    rx_stop = TX_START_SAMPLES + search_gates[-1] + pulse_samples
+    ipp_samples = rx_stop + noise_window_samples
+    ipp_usec = ipp_samples * exp.t_samp_usec
+    exp = exp.copy(t_ipp_usec=ipp_usec, t_rx_end_usec=ipp_usec, samples_per_file=ipp_samples, tx_channel=None)
+
+    samples = np.arange(exp.ipp_samps)
+    # The stepped search has a change in background between the early and late windows.
+    noise_power_by_sample = np.where(samples < 1380, 0.01, 0.04)
+    outside_rx = (samples < rx_start) | (samples >= rx_stop)
+    noise_power_by_sample[outside_rx] = 4.0
+    rng = np.random.default_rng(20261126)
+    total_ipps = n_ipp * n_trials
+    sigma = np.sqrt(noise_power_by_sample / 2)  # Standard deviation of each quadrature
+    shape = (total_ipps, exp.ipp_samps)
+    recorded = (sigma * (rng.standard_normal(shape) + 1j * rng.standard_normal(shape))).ravel()
+    for gate, amplitude in echoes.items():
+        _, unit_echo, _ = _recording(exp, gate, n_ipp=total_ipps)
+        recorded += amplitude * unit_echo
+
+    cfg = config_type(
+        n_ipp=n_ipp,
+        min_range_gate=search_gates.start,
+        max_range_gate=search_gates.stop,
+        range_gate_step=search_gates.step,
+        refine_doppler=False,
+        tx_signal_model=True,
+        min_acceleration=0,
+        max_acceleration=0,
+        num_cohints_per_file=n_trials,
+        noise_window_scale=noise_window_scale,
+    )
+    process = process_type(cfg, _reader(exp, recorded), impl=Impl.numpy)
+    out, _, _, _ = process.run(comm_rank=0, comm_size=1)["data"][0]
+    assert out.noise_power_grid.shape == (n_trials, len(search_gates)), (
+        "Expected one noise estimate per searched gate and coherent integration"
+    )
+    # TODO: below here is experimental - might need to change what we test depending on how we want
+    # the implementation to behave
+
+    echo_gates = list(echoes)
+    noise_gates = [*background_gates, *echo_gates]
+    noise_columns = [search_gates.index(gate) for gate in noise_gates]
+    echo_columns = [search_gates.index(gate) for gate in echo_gates]
+    np.testing.assert_array_less(
+        cfg.noise_corr_limit,
+        out.correlation_grid[:, echo_columns],
+        err_msg="Injected echoes did not reach the correlation threshold for noise masking",
+    )
+    expected_noise_power = noise_power_by_sample[TX_START_SAMPLES + np.asarray(noise_gates)]
+    # At least one pulse length of background per IPP is available at every
+    # checked gate, including at block edges and in the window masking both echoes.
+    # For zero-mean circular complex Gaussian noise, |z|**2 is exponential,
+    # with standard deviation equal to its mean. Estimating one mean per IPP
+    # costs one degree of freedom per IPP.
+    noise_dof = n_ipp * (pulse_samples - 1)
+    noise_rtol = 6 / np.sqrt(n_trials * noise_dof) + 1 / pulse_samples
+    np.testing.assert_allclose(
+        np.mean(out.noise_power_grid[:, noise_columns], axis=0),
+        expected_noise_power,
+        rtol=noise_rtol,
+        err_msg=f"Wrong background power at gates {noise_gates}",
+    )
+    echo_noise_power = noise_power_by_sample[TX_START_SAMPLES + np.asarray(echo_gates)]
+    expected_echo_power = n_ipp * pulse_samples * np.asarray(list(echoes.values())) ** 2
+    # The variance of |signal + noise|**2 is P_noise**2 + 2*P_signal*P_noise.
+    power_sem = np.sqrt((echo_noise_power**2 + 2 * expected_echo_power * echo_noise_power) / n_trials)
+    # A gamma-distributed noise sum with shape noise_dof has inverse mean 1/(noise_dof - 1)
+    # in units of the true noise power. Allow for this bias in the SNR ratio.
+    inverse_noise_bias = n_ipp * pulse_samples / (noise_dof - 1) - 1
+    snr_rtol = noise_rtol + np.max(6 * power_sem / expected_echo_power) + inverse_noise_bias
+    np.testing.assert_allclose(
+        np.mean(out.snr_grid[:, echo_columns], axis=0),
+        expected_echo_power / echo_noise_power,
+        rtol=snr_rtol,
+        err_msg="SNR at the echo gates uses the wrong background power",
+    )
+
+
+@pytest.mark.parametrize("noise_window_ipps", [1, 10])
+def test_noise_window_averages_per_ipp_variances(noise_window_ipps: int) -> None:
+    """Aggregate the configured number of IPP variances with one IPP per matched filter.
+
+    A loud IPP occurs every 20 IPPs. The highest local noise estimate should
+    dilute its excess variance by the window length. Varying the DC offset
+    between IPPs exposes pooling of raw samples across IPPs.
+    """
+    if "noise_window_ipps" not in GMFCfgParams.__dataclass_fields__:
+        pytest.skip("The slow-time noise window option has not been merged")
+
+    exp = _experiment().copy(tx_channel=None)
+    pulse_samples = CODE.size * SAMPLES_PER_BAUD
+    n_cycles = 32
+    quiet_power, loud_power = 0.01, 0.10
+    cycle_power = np.array([quiet_power] * 19 + [loud_power])
+    ipp_power = np.tile(cycle_power, n_cycles)
+    dc_offset = (-1.0) ** np.arange(ipp_power.size)
+    rng = np.random.default_rng(20261126)
+    shape = (ipp_power.size, exp.ipp_samps)
+    sigma = np.sqrt(ipp_power / 2)[:, None]
+    noise = sigma * (rng.standard_normal(shape) + 1j * rng.standard_normal(shape))
+    recorded = (noise + dc_offset[:, None]).ravel()
+
+    gate = PROPAGATION_SAMPLES
+    cfg = GMFCfgParams(
+        n_ipp=1,
+        min_range_gate=gate - 5,
+        max_range_gate=gate + 6,
+        tx_signal_model=True,
+        min_acceleration=0,
+        max_acceleration=0,
+        num_cohints_per_file=ipp_power.size,
+        noise_corr_limit=1.0,
+        noise_window_scale=1.0,
+        noise_window_ipps=noise_window_ipps,
+    )
+    process = _process(Impl.numpy, exp, cfg, recorded)
+    out, _, _, _ = process.run(comm_rank=0, comm_size=1)["data"][0]
+
+    # Exclude the record edges, as these depend on whether the
+    # aggregation window is forward, trailing, or centered
+    mid_gate = (gate - cfg.min_range_gate) // cfg.range_gate_step
+    per_ipp = out.noise_power_grid[:, mid_gate].reshape(n_cycles, cycle_power.size)
+    mean_cycle = np.mean(per_ipp[1:-1], axis=0)
+    rtol = 6 / np.sqrt((n_cycles - 2) * (pulse_samples - 1)) + 1 / pulse_samples
+    peak_power = quiet_power + (loud_power - quiet_power) / noise_window_ipps
+    np.testing.assert_allclose(
+        [mean_cycle.min(), mean_cycle.max()],
+        [quiet_power, peak_power],
+        rtol=rtol,
+        err_msg=f"Wrong noise variance for a {noise_window_ipps}-IPP noise window",
+    )
 
 
 @pytest.mark.parametrize("process_type, config_type", ESTIMATORS, ids=["gmf", "dpt"])
