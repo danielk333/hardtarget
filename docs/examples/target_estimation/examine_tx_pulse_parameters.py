@@ -227,7 +227,7 @@ def analyse_tx(
         yield epoch, delay_us, frequency, projection[peak] / amplitudes[peak], correlation, flip_delay_us
 
 
-def plot_tx(rows: np.ndarray, path: Path) -> None:
+def plot_tx(rows: np.ndarray, path: Path | None) -> None:
     time = rows[:, 0].astype("datetime64[us]")
     fig, axes = plt.subplots(4, 1, figsize=(11, 8), sharex=True, layout="constrained")
     labels = (r"TX delay ($\mu$s)", "TX frequency offset (Hz)", "TX amplitude (ADC units)", "Correlation")
@@ -241,7 +241,8 @@ def plot_tx(rows: np.ndarray, path: Path) -> None:
     axes[-1].xaxis.set_major_locator(locator)
     axes[-1].xaxis.set_major_formatter(dates.ConciseDateFormatter(locator, tz=dt.timezone.utc))
     axes[-1].set_xlabel("UTC")
-    fig.savefig(path, dpi=150)
+    if path:
+        fig.savefig(path, dpi=150)
 
 
 def main() -> None:
@@ -262,7 +263,7 @@ def main() -> None:
     )
     parser.add_argument("--stride", type=int, default=1, help="Analyse every Nth IPP (default: %(default)s)")
     parser.add_argument("--min-correlation", type=float, default=0.7, help="Minimum TX template correlation")
-    parser.add_argument("--output-dir", type=Path, default=Path("tx_pulse_parameters"))
+    parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--show", action="store_true")
     args = parser.parse_args()
     if args.start_time >= args.end_time:
@@ -308,21 +309,23 @@ def main() -> None:
 
     data = np.asarray(rows)
     data = data[np.argsort(data[:, 0], kind="stable")]
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    png = args.output_dir / "tx_pulse_parameters.png"
-    csv = args.output_dir / "tx_pulse_parameters.csv"
+    png = None
+    if args.output_dir:
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        png = args.output_dir / "tx_pulse_parameters.png"
+        csv = args.output_dir / "tx_pulse_parameters.csv"
+        np.savetxt(
+            csv,
+            data,
+            delimiter=",",
+            fmt=["%.0f", "%.8g", "%.9g", "%.8g", "%.8g", "%.8g"],
+            comments="",
+            header="nominal_tx_epoch_us,tx_delay_us,tx_frequency_offset_hz,tx_amplitude,correlation,phase_flip_delay_us",
+        )
+        print(png)
+        print(csv)
     plot_tx(data, png)
-    np.savetxt(
-        csv,
-        data,
-        delimiter=",",
-        fmt=["%.0f", "%.8g", "%.9g", "%.8g", "%.8g", "%.8g"],
-        comments="",
-        header="nominal_tx_epoch_us,tx_delay_us,tx_frequency_offset_hz,tx_amplitude,correlation,phase_flip_delay_us",
-    )
     print(f"{len(data)} sampled IPPs, {np.count_nonzero(np.isfinite(data[:, 1]))} resolved TX delays")
-    print(png)
-    print(csv)
     if args.show:
         plt.show()
 
